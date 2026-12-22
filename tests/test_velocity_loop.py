@@ -15,7 +15,8 @@ def run_plant(phases, gain=(1, 1, 1), bias=(0, 0, 0)):
             out = loop.update(np.array(wanted, float), pose, DT)
             v = v + (np.array(gain) * out + np.array(bias) - v) * DT / 0.3
             c, s = np.cos(pose.yaw), np.sin(pose.yaw)
-            pose = Pose2D(pose.x + (v[0] * c - v[1] * s) * DT, pose.y + (v[0] * s + v[1] * c) * DT, pose.yaw + v[2] * DT)
+            dx, dy = v[0] * c - v[1] * s, v[0] * s + v[1] * c
+            pose = Pose2D(pose.x + dx * DT, pose.y + dy * DT, pose.yaw + v[2] * DT)
             log.append((pose.x, pose.y, pose.yaw))
     return np.array(log)
 

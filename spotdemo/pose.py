@@ -3,6 +3,7 @@
 import numpy as np
 
 from spotdemo.building import Pose2D
+from spotdemo.odometry import wrap
 
 
 def to_rpy(quat) -> np.ndarray:
@@ -30,3 +31,16 @@ def to_quat(roll: float, pitch: float, yaw: float) -> tuple[float, float, float,
 
 def flat(pos, quat) -> Pose2D:
     return Pose2D(float(pos[0]), float(pos[1]), float(to_rpy(quat)[2]))
+
+
+def to_map(pose: Pose2D, origin: Pose2D) -> Pose2D:
+    """Building coordinates to map coordinates; origin is where the map's zero lies in the building."""
+    c, s = np.cos(origin.yaw), np.sin(origin.yaw)
+    x, y = pose.x - origin.x, pose.y - origin.y
+    return Pose2D(float(x * c + y * s), float(y * c - x * s), wrap(pose.yaw - origin.yaw))
+
+
+def from_map(pose: Pose2D, origin: Pose2D) -> Pose2D:
+    c, s = np.cos(origin.yaw), np.sin(origin.yaw)
+    x, y = origin.x + pose.x * c - pose.y * s, origin.y + pose.x * s + pose.y * c
+    return Pose2D(float(x), float(y), wrap(pose.yaw + origin.yaw))

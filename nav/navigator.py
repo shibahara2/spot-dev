@@ -1,0 +1,101 @@
+"""Go to registered points by name, on the map, with Nav2. Runs in the ROS container."""
+
+import json
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import rclpy
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
+from nav_msgs.msg import Odometry
+from rclpy.parameter import Parameter
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Bool
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from nav.watch import Watch
+from spotdemo.building import POINTS, Pose2D
+from spotdemo.pose import to_map, to_quat
+
+STILL_S = 1.0  # standing this long counts as having stopped
+
+
+@dataclass(frozen=True)
+class GoResult:
+    ok: bool
+    reason: str | None  # unknown_point, unreachable, timeout, fell, localization_lost
+    seconds: float
+
+
+class Navigator:
+    def __init__(self, origin_file: Path = REPO / "maps/floor1_origin.json") -> None:
+        self.origin = Pose2D(**json.loads(Path(origin_file).read_text()))
+        self._nav = BasicNavigator("spot_navigator")
+        self._nav.set_parameters([Parameter("use_sim_time", value=True)])
+        self._fallen, self._spread, self._still_since = False, 0.0, None
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._nav.create_subscription(Bool, "robot/fallen", self._on_fallen, latched)
+        self._nav.create_subscription(PoseWithCovarianceStamped, "amcl_pose", self._on_estimate, latched)
+        self._nav.create_subscription(Odometry, "odom", self._on_odom, 10)
+
+    @property
+    def node(self) -> BasicNavigator:
+        return self._nav
+
+    def now(self) -> float:
+        return self._nav.get_clock().now().nanoseconds / 1e9
+
+    def _on_fallen(self, msg: Bool) -> None:
+        self._fallen = msg.data
+
+    def _on_estimate(self, msg: PoseWithCovarianceStamped) -> None:
+        self._spread = math.sqrt(max(msg.pose.covariance[0] + msg.pose.covariance[7], 0.0))
+
+    def _on_odom(self, msg: Odometry) -> None:
+        v = msg.twist.twist
+        if v.linear.x or v.linear.y or v.angular.z:
+            self._still_since = None
+        elif self._still_since is None:
+            self._still_since = self.now()
+
+    def _stamped(self, pose: Pose2D) -> PoseStamped:
+        goal = PoseStamped()
+        goal.header.frame_id, goal.header.stamp = "map", self._nav.get_clock().now().to_msg()
+        goal.pose.position.x, goal.pose.position.y = pose.x, pose.y
+        q = goal.pose.orientation
+        q.x, q.y, q.z, q.w = to_quat(0, 0, pose.yaw)
+        return goal
+
+    def start(self, believed: Pose2D) -> None:
+        """Tell the localization roughly where the robot is (building coordinates), and wait for Nav2."""
+        while self.now() == 0:
+            rclpy.spin_once(self._nav, timeout_sec=0.1)
+        self._nav.setInitialPose(self._stamped(to_map(believed, self.origin)))
+        self._nav.waitUntilNav2Active()
+
+    def _wait_until_still(self, patience_s: float = 10.0) -> None:
+        self._still_since, end = None, self.now() + patience_s
+        while self.now() < end and not (self._still_since and self.now() - self._still_since >= STILL_S):
+            rclpy.spin_once(self._nav, timeout_sec=0.1)
+
+    def go_to(self, point: str, timeout_s: float = 180.0) -> GoResult:
+        """Walk to a registered point on this floor. Returns only once the robot stands still."""
+        start = self.now()
+        if point not in POINTS:
+            return GoResult(False, "unknown_point", 0.0)
+        reason = None
+        if not self._nav.goToPose(self._stamped(to_map(POINTS[point], self.origin))):
+            reason = "unreachable"
+        watch = Watch(start, timeout_s)
+        while reason is None and not self._nav.isTaskComplete():
+            reason = watch.problem(self.now(), self._fallen, self._spread)
+            if reason:
+                self._nav.cancelTask()
+        if reason is None and self._nav.getResult() != TaskResult.SUCCEEDED:
+            reason = "fell" if self._fallen else "unreachable"
+        self._wait_until_still()
+        return GoResult(reason is None, reason, self.now() - start)

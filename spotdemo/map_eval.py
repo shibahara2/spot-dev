@@ -12,7 +12,10 @@ STEP_M = 0.05
 
 
 def load_map(yaml_path: Path) -> tuple[np.ndarray, float, Pose2D]:
-    """Read a map saved by nav2_map_server: grid (0 free, 100 occupied, -1 unknown; row 0 lowest y), resolution, origin."""
+    """Read a map saved by nav2_map_server: grid, resolution, origin.
+
+    The grid holds 0 for free, 100 for occupied, -1 for unknown; row 0 has the lowest y.
+    """
     fields = dict(line.split(":", 1) for line in Path(yaml_path).read_text().splitlines() if ":" in line)
     origin = Pose2D(*(float(v) for v in fields["origin"].strip(" []").split(",")))
     raw = (Path(yaml_path).parent / fields["image"].strip()).read_bytes()
@@ -61,7 +64,8 @@ def _nearest(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Distance from each point of a to the nearest point of b."""
     if not len(b):
         return np.full(len(a), np.inf)
-    return np.concatenate([np.linalg.norm(part[:, None] - b, axis=-1).min(1) for part in np.array_split(a, 20) if len(part)])
+    parts = [part for part in np.array_split(a, 20) if len(part)]
+    return np.concatenate([np.linalg.norm(part[:, None] - b, axis=-1).min(1) for part in parts])
 
 
 def fit_pose(points: np.ndarray, boxes, guess: Pose2D, rounds: int = 60) -> Pose2D:

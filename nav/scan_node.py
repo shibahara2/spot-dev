@@ -60,7 +60,8 @@ class ScanNode(Node):
         while self._waiting:  # a cloud waits here until the transform for its moment has arrived
             msg = self._waiting[0]
             try:
-                found = self._tf.lookup_transform("base_footprint", msg.header.frame_id, Time.from_msg(msg.header.stamp))
+                moment = Time.from_msg(msg.header.stamp)
+                found = self._tf.lookup_transform("base_footprint", msg.header.frame_id, moment)
             except TransformException:
                 return
             self._waiting.popleft()

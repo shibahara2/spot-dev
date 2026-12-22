@@ -63,7 +63,8 @@ def main() -> int:
         publisher.publish(command)
         rclpy.spin_once(node, timeout_sec=0.02)
         time.sleep(0.03)
-    return write_result("check_scan", result["hz"] >= 8 and result["p90_error_m"] <= 0.05 and result["seen"] > 0.95, result)
+    passed = result["hz"] >= 8 and result["p90_error_m"] <= 0.05 and result["seen"] > 0.95
+    return write_result("check_scan", passed, result)
 
 
 sys.exit(main())

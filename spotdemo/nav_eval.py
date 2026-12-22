@@ -28,7 +28,7 @@ def load_truth(path: Path) -> dict:
 def motion_faults(truth: dict, boxes) -> dict:
     """Whether the robot fell, and how close it came to anything, checked five times a second."""
     fell = bool((truth["height"] < MIN_HEIGHT_M).any() or (truth["tilt"] > MAX_TILT_RAD).any())
-    late = [(row[0], Box(f"box_{i}", tuple(row[1:4]), tuple(row[4:7]), (0, 0, 0))) for i, row in enumerate(truth["boxes"])]
+    late = [(row[0], Box("box", tuple(row[1:4]), tuple(row[4:7]), (0, 0, 0))) for row in truth["boxes"]]
     t, closest = truth["t"], (float("inf"), 0.0)
     step = max(1, round(0.2 / np.median(np.diff(t))))
     for i in range(0, len(t), step):

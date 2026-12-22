@@ -22,7 +22,7 @@ LEGS = ("fl", "fr", "hl", "hr")
 ARM_STIFFNESS = 400.0
 ARM_DAMPING = 40.0
 # The policy was trained on a 31.6 kg robot; the arm makes it 39.1 kg. Leg gains in the same proportion restore the
-# trained motion: with the original ones the body sags and lurches sideways in left turns. Torque limits stay as they are.
+# trained motion: with the original ones the body sags and lurches sideways in left turns. Torque limits are kept.
 LEG_GAIN_SCALE = 39.07 / 31.60
 STANCE_STIFFNESS = 500.0
 STANCE_DAMPING = 20.0

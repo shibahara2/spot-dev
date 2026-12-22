@@ -1,6 +1,7 @@
 """Start the simulator and the ROS containers together, judge the outcome, and stop everything again.
 
   python stage1/run.py map --seed 1          make the map of floor 1
+  python stage1/run.py patrol                walk the round of floor 1
   python stage1/run.py io                    check /scan and the /cmd_vel watchdog
 """
 
@@ -107,6 +108,16 @@ class Session:
         self._until(lambda: text in self.log(role), f"{role} did not print {text!r}", timeout)
 
 
+def exit_cleanly_when_terminated() -> None:
+    def leave(*_) -> None:
+        for number in (signal.SIGTERM, signal.SIGINT):  # a second signal must not interrupt the cleaning up
+            signal.signal(number, signal.SIG_IGN)
+        raise SystemExit(1)  # unwinds the with block
+
+    signal.signal(signal.SIGTERM, leave)
+    signal.signal(signal.SIGINT, leave)
+
+
 def start_simulator(session: Session, *arguments: str, gui: bool = False) -> None:
     command = f'source scripts/env.sh && exec uv run --no-sync python stage1/sim.py {"" if gui else "--headless"} "$@"'
     session.start("sim", ["bash", "-c", command, "sim", "--name", session.name, *arguments])
@@ -153,7 +164,8 @@ def make_map(args) -> int:
         session.wait_for_line("sim", "sim: route finished", 900)
         time.sleep(5)  # the map is redrawn every 2 s
         target = f"/workspace/results/{args.name}_map"
-        saver = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", target, "--ros-args", "-p", "use_sim_time:=true"]
+        saver = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", target]
+        saver += ["--ros-args", "-p", "use_sim_time:=true"]
         session.start_ros("saver", saver)
         session.wait("saver", 60)
         session.stop("sim")
@@ -168,18 +180,53 @@ def make_map(args) -> int:
     return write_result(args.name, passed, result | faults | {"seed": args.seed})
 
 
+def patrol(args) -> int:
+    from spotdemo.building import FLOOR1, PATROL
+    from spotdemo.nav_eval import Arrival, evaluate_patrol, load_truth
+    from spotdemo.result import write_result
+
+    route = args.route or list(PATROL)
+    boxes = [word for box in args.box for word in ("--box", *box)]
+    with Session(args.name, args.domain) as session:
+        session.start_ros("nav", ["ros2", "launch", "nav/nav.launch.py"])
+        start_simulator(session, "--seed", str(args.seed), *boxes, gui=args.gui)
+        command = ["python3", "stage1/patrol.py", "--name", args.name, "--route", *route]
+        command += ["--start-error", *map(str, args.start_error)]
+        session.start_ros("patrol", command)
+        session.wait("patrol", args.timeout)
+        session.stop("sim")
+    arrivals = [
+        Arrival(a["point"], a["ok"], a["reason"], a["t"])
+        for a in json.loads((REPO / f"results/{args.name}_arrivals.json").read_text())
+    ]
+    truth = load_truth(REPO / f"results/{args.name}_truth.npz")
+    result = evaluate_patrol(truth, arrivals, FLOOR1, route=route)
+    if args.expect:  # a run that should fail in a particular way, unharmed
+        standing = bool((truth["wanted"][-1] == 0).all())
+        unharmed = not result["fell"] and result["min_clearance_m"] > 0 and standing
+        result["passed"] = unharmed and bool(arrivals) and arrivals[-1].reason in args.expect
+    walked = float(np.hypot(np.diff(truth["x"]), np.diff(truth["y"])).sum())
+    extra = {"seed": args.seed, "realtime_factor": float(truth["realtime_factor"]), "walked_m": walked}
+    return write_result(args.name, result.pop("passed"), result | extra | {"boxes": len(truth["boxes"])})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=["map", "io"])
+    parser.add_argument("mode", choices=["map", "io", "patrol"])
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--domain", type=int, default=42)
     parser.add_argument("--gui", action="store_true")
     parser.add_argument("--name", default=None)
+    parser.add_argument("--timeout", type=float, default=2400, help="real seconds a patrol may take")
+    parser.add_argument("--route", nargs="+", help="points to visit instead of the whole round")
+    parser.add_argument("--start-error", type=float, nargs=3, default=(0, 0, 0), metavar=("X", "Y", "DEG"))
+    parser.add_argument("--box", nargs=7, action="append", default=[], metavar="V", help="see stage1/sim.py")
+    parser.add_argument("--expect", nargs="+", help="pass only if the patrol ends with one of these failures")
     args = parser.parse_args()
     args.name = args.name or args.mode
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that a terminated run still cleans up
+    exit_cleanly_when_terminated()
     try:
-        return {"map": make_map, "io": check_io}[args.mode](args)
+        return {"map": make_map, "io": check_io, "patrol": patrol}[args.mode](args)
     except SessionError as error:
         print(f"[{args.name}] FAIL {error}", file=sys.stderr)
         return 1
