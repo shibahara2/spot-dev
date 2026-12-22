@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from isaacsim import SimulationApp
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--try", dest="tries", nargs=3, type=float, action="append", required=True, metavar=("VX", "VY", "WZ"))
+parser.add_argument("--try", dest="tries", nargs=3, type=float, action="append", required=True, metavar="V")
 parser.add_argument("--seconds", type=float, default=8.0, help="for each velocity")
 parser.add_argument("--no-arm", action="store_true")
 parser.add_argument("--raw", action="store_true", help="send the velocity to the policy as it is, without Drive")
@@ -65,7 +65,8 @@ def main() -> int:
             break
         run(1.5, (0, 0, 0))
     worst = max(r["tilt_rad"] for r in rows)
-    return write_result(args.name, worst <= MAX_TILT_RAD and len(rows) == len(args.tries), {"tilt_rad": worst, "rows": rows})
+    passed = worst <= MAX_TILT_RAD and len(rows) == len(args.tries)
+    return write_result(args.name, passed, {"tilt_rad": worst, "rows": rows})
 
 
 try:

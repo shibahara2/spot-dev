@@ -16,7 +16,7 @@ HOLD_KP = 1.5  # 1/s, on the position error while turning on the spot
 HOLD_KD = 0.0  # on the velocity while turning on the spot, against overshooting
 YAW_KP = 1.5  # 1/s, on the heading error
 MAX_YAW_LAG = 0.3  # rad; the heading reference never runs further ahead of the robot than this
-WINDOW_S = 0.5  # about one stride: averaging over it hides the natural sway of the body
+WINDOW_S = 0.6  # one period of the sway: averaging over it hides the natural motion of the body
 
 
 class VelocityLoop:

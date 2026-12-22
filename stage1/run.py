@@ -191,6 +191,7 @@ def patrol(args) -> int:
     from spotdemo.building import FLOOR1, PATROL
     from spotdemo.nav_eval import Arrival, evaluate_patrol, load_truth
     from spotdemo.result import write_result
+    from spotdemo.track_plot import draw_track
 
     route = args.route or list(PATROL)
     boxes = [word for box in args.box for word in ("--box", *box)]
@@ -200,6 +201,9 @@ def patrol(args) -> int:
         start_simulator(session, "--seed", str(args.seed), *boxes, *push, gui=args.gui)
         command = ["python3", "stage1/patrol.py", "--name", args.name, "--route", *route]
         command += ["--start-error", *map(str, args.start_error)]
+        if args.gui:
+            rviz = ["rviz2", "-d", "nav/patrol.rviz", "--ros-args", "-p", "use_sim_time:=true"]
+            session.start_ros("rviz", rviz, gui=True)
         session.start_ros("patrol", command)
         session.wait("patrol", args.timeout)
         session.stop("sim")
@@ -211,9 +215,13 @@ def patrol(args) -> int:
     result = evaluate_patrol(truth, arrivals, FLOOR1, route=route)
     if args.expect:  # a run that should fail in a particular way, unharmed
         standing = bool((truth["wanted"][-1] == 0).all())
-        unharmed = result["fell"] == ("fell" in args.expect) and result["min_clearance_m"] > 0 and standing
+        if "fell" in args.expect:  # the shove itself may throw the robot against something
+            unharmed = result["fell"] and standing
+        else:
+            unharmed = not result["fell"] and result["min_clearance_m"] > 0 and standing
         result["passed"] = unharmed and bool(arrivals) and arrivals[-1].reason in args.expect
     walked = float(np.hypot(np.diff(truth["x"]), np.diff(truth["y"])).sum())
+    draw_track(REPO / "maps/floor1.yaml", truth, REPO / f"results/{args.name}_track.png")
     extra = {"seed": args.seed, "realtime_factor": float(truth["realtime_factor"]), "walked_m": walked}
     return write_result(args.name, result.pop("passed"), result | extra | {"boxes": len(truth["boxes"])})
 

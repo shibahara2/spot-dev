@@ -103,6 +103,7 @@ class SpotRig:
         self._runner = RobotPolicyRunner(spec, prim_path=prim_path, position=position)
         self._command = np.zeros(3)
         self._wanted_command = np.zeros(3)
+        self._sway = 0.0
         self._arm_target = STOW.copy()
         self._started = False
         self._planted = False
@@ -174,7 +175,7 @@ class SpotRig:
         if self._planted:
             return
         self._command = ramp(self._command, self._wanted_command, MAX_ACCELERATION, dt)
-        self._runner.step(dt, self._command.astype(np.float32))
+        self._runner.step(dt, (self._command + (0.0, 0.0, self._sway)).astype(np.float32))
 
     def plant(self) -> None:
         """Keep all four feet down for arm work, as a real Spot does: the leg motors hold their present angles.
@@ -203,6 +204,10 @@ class SpotRig:
         if self._planted:
             return  # kept, it would set the robot walking the moment it is unplanted
         self._wanted_command = np.array([vx, vy, wz], dtype=float)
+
+    def set_sway(self, wz: float) -> None:
+        """A quick turning rate on top of the command, exempt from the acceleration limit; see spotdemo/sway.py."""
+        self._sway = wz
 
     def command(self) -> np.ndarray:
         """The ramped velocity command the policy is following now."""
