@@ -9,7 +9,7 @@ follows slow commands as well.
 import numpy as np
 
 SLOWEST = np.array([0.27, 0.20, 0.45])  # m/s, m/s, rad/s: walks without help from here on, each on its own
-AMPLITUDE = 0.6  # rad/s; turns the body by about 3 degrees to either side
+AMPLITUDE = 0.45  # rad/s; turns the body by about 2.5 degrees to either side
 PERIOD_S = 0.6
 
 
