@@ -45,6 +45,7 @@ from stage1.drive_map import Operator
 
 MIN_BOX_DISTANCE_M = 1.0
 SETTLE_S = 1.0
+PUSH_N = 6000.0  # half a metre above the body, for one physics step (2 ms) per frame during 0.4 s
 
 
 def main() -> int:
@@ -91,7 +92,8 @@ def main() -> int:
         if walking_since is None and np.any(io.drive.wanted):
             walking_since = now
         if body is not None and walking_since is not None and 0 <= now - walking_since - args.push_after < 0.4:
-            body.apply_forces(np.array([[0.0, 900.0, 300.0]]))
+            high = rig.base_pose()[0] + (0.0, 0.0, 0.5)
+            body.apply_forces_and_torques_at_pos(forces=np.array([[0.0, PUSH_N, 0.0]]), positions=high[None])
         io.step(FRAME_DT)
         world.frame()
         pos, quat = rig.base_pose()

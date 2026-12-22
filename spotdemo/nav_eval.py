@@ -42,6 +42,9 @@ def evaluate_patrol(truth: dict, arrivals: list[Arrival], boxes, tolerance_m: fl
     """Passes only when every point of the route was reached for real, without touching anything or falling."""
     rows = []
     for a in arrivals:
+        if a.point not in POINTS:
+            rows.append({"point": a.point, "ok": a.ok, "reason": a.reason, "position_error_m": float("inf")})
+            continue
         i = int(np.abs(truth["t"] - a.t).argmin())
         goal = POINTS[a.point]
         rows.append(

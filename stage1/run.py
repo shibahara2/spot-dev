@@ -2,6 +2,7 @@
 
   python stage1/run.py map --seed 1          make the map of floor 1
   python stage1/run.py patrol                walk the round of floor 1
+  python stage1/run.py silence               kill Nav2 while the robot walks
   python stage1/run.py io                    check /scan and the /cmd_vel watchdog
 """
 
@@ -80,6 +81,12 @@ class Session:
             if number == signal.SIGTERM:
                 time.sleep(0.1)  # then make sure that no child outlives it
         process.wait()
+
+    def kill(self, role: str) -> None:
+        """End a container without giving it a chance to say goodbye."""
+        subprocess.run(["docker", "kill", self._containers[role]], capture_output=True, check=True)
+        self._running.pop(role).wait()
+        self._containers.pop(role)
 
     def log(self, role: str) -> str:
         return (self.logs / f"{role}.log").read_text(errors="replace")
@@ -189,7 +196,8 @@ def patrol(args) -> int:
     boxes = [word for box in args.box for word in ("--box", *box)]
     with Session(args.name, args.domain) as session:
         session.start_ros("nav", ["ros2", "launch", "nav/nav.launch.py"])
-        start_simulator(session, "--seed", str(args.seed), *boxes, gui=args.gui)
+        push = [] if args.push_after is None else ["--push-after", str(args.push_after)]
+        start_simulator(session, "--seed", str(args.seed), *boxes, *push, gui=args.gui)
         command = ["python3", "stage1/patrol.py", "--name", args.name, "--route", *route]
         command += ["--start-error", *map(str, args.start_error)]
         session.start_ros("patrol", command)
@@ -203,16 +211,39 @@ def patrol(args) -> int:
     result = evaluate_patrol(truth, arrivals, FLOOR1, route=route)
     if args.expect:  # a run that should fail in a particular way, unharmed
         standing = bool((truth["wanted"][-1] == 0).all())
-        unharmed = not result["fell"] and result["min_clearance_m"] > 0 and standing
+        unharmed = result["fell"] == ("fell" in args.expect) and result["min_clearance_m"] > 0 and standing
         result["passed"] = unharmed and bool(arrivals) and arrivals[-1].reason in args.expect
     walked = float(np.hypot(np.diff(truth["x"]), np.diff(truth["y"])).sum())
     extra = {"seed": args.seed, "realtime_factor": float(truth["realtime_factor"]), "walked_m": walked}
     return write_result(args.name, result.pop("passed"), result | extra | {"boxes": len(truth["boxes"])})
 
 
+def lose_navigation(args) -> int:
+    """Kill Nav2 outright while the robot walks: it must stop by itself."""
+    from spotdemo.building import FLOOR1
+    from spotdemo.nav_eval import load_truth, motion_faults
+    from spotdemo.result import write_result
+
+    with Session(args.name, args.domain) as session:
+        session.start_ros("nav", ["ros2", "launch", "nav/nav.launch.py"])
+        start_simulator(session, "--seed", str(args.seed), gui=args.gui)
+        session.start_ros("patrol", ["python3", "stage1/patrol.py", "--name", args.name, "--route", "home", "elevator"])
+        session.wait_for_line("patrol", "patrol: home", 120)
+        time.sleep(15)
+        session.kill("nav")
+        time.sleep(8)
+        session.stop("sim")
+    truth = load_truth(REPO / f"results/{args.name}_truth.npz")
+    delay, faults = stop_delay(truth), motion_faults(truth, FLOOR1)
+    walking = float(np.linalg.norm(truth["wanted"][truth["t"] <= truth["command_times"][-1]][-1]))
+    stopped = None not in delay.values() and delay["standing_after_s"] <= 1.2
+    passed = stopped and walking > 0.1 and not faults["fell"] and faults["min_clearance_m"] > 0
+    return write_result(args.name, passed, delay | faults | {"speed_when_killed": walking})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=["map", "io", "patrol"])
+    parser.add_argument("mode", choices=["map", "io", "patrol", "silence"])
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--domain", type=int, default=42)
     parser.add_argument("--gui", action="store_true")
@@ -221,12 +252,13 @@ def main() -> int:
     parser.add_argument("--route", nargs="+", help="points to visit instead of the whole round")
     parser.add_argument("--start-error", type=float, nargs=3, default=(0, 0, 0), metavar=("X", "Y", "DEG"))
     parser.add_argument("--box", nargs=7, action="append", default=[], metavar="V", help="see stage1/sim.py")
+    parser.add_argument("--push-after", type=float, help="see stage1/sim.py")
     parser.add_argument("--expect", nargs="+", help="pass only if the patrol ends with one of these failures")
     args = parser.parse_args()
     args.name = args.name or args.mode
     exit_cleanly_when_terminated()
     try:
-        return {"map": make_map, "io": check_io, "patrol": patrol}[args.mode](args)
+        return {"map": make_map, "io": check_io, "patrol": patrol, "silence": lose_navigation}[args.mode](args)
     except SessionError as error:
         print(f"[{args.name}] FAIL {error}", file=sys.stderr)
         return 1
