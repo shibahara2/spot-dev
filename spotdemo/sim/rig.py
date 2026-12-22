@@ -1,0 +1,144 @@
+"""Spot (with arm) in Isaac Sim: spawning, walking by the official policy, arm position targets.
+
+Import only after SimulationApp has started.
+"""
+
+import numpy as np
+import omni.usd
+from isaacsim.core.experimental.prims import Articulation
+from isaacsim.robot.policy.examples import RobotPolicyRunner, get_spot_spec
+from isaacsim.storage.native import get_assets_root_path
+from pxr import Gf, UsdGeom, UsdPhysics
+
+from spotdemo.arm_kin import ARM_JOINTS, GRIPPER_CLOSED, GRIPPER_JOINT, STOW
+
+LEG_JOINTS = tuple(f"{leg}_{joint}" for joint in ("hx", "hy", "kn") for leg in ("fl", "fr", "hl", "hr"))
+LEGS = ("fl", "fr", "hl", "hr")
+ARM_STIFFNESS = 120.0
+ARM_DAMPING = 10.0
+
+
+def _use_trained_leg_shapes(stage, prim_path: str) -> None:
+    """Give the arm model the leg collision shapes of spot.usd, the model the walking policy was trained on.
+
+    The arm model ships with thicker thighs and cylindrical feet. Its legs touch each other while walking,
+    and the robot falls over within seconds.
+    """
+
+    def add(shape, position, tilt_deg: float = 0.0) -> None:
+        shape.AddTranslateOp().Set(Gf.Vec3d(*position))
+        shape.AddRotateYOp().Set(tilt_deg)
+        UsdGeom.Imageable(shape).MakeInvisible()
+        UsdPhysics.CollisionAPI.Apply(shape.GetPrim())
+
+    for leg in LEGS:
+        upper, lower = f"{prim_path}/{leg}_uleg", f"{prim_path}/{leg}_lleg"
+        for link in (upper, lower):
+            stage.GetPrimAtPath(f"{link}/collisions").SetActive(False)
+        for path, radius, height, position, tilt in (
+            (f"{upper}/trained_thigh", 0.035, 0.30, (0.0, 0.0, -0.115), 0.0),
+            (f"{lower}/trained_shin", 0.015, 0.35, (0.0105, 0.0, -0.15), -2.58),
+        ):
+            capsule = UsdGeom.Capsule.Define(stage, path)
+            capsule.GetAxisAttr().Set("Z")
+            capsule.GetRadiusAttr().Set(radius)
+            capsule.GetHeightAttr().Set(height)
+            add(capsule, position, tilt)
+        foot = UsdGeom.Sphere.Define(stage, f"{lower}/trained_foot")
+        foot.GetRadiusAttr().Set(0.035)
+        add(foot, (0.0, 0.0, -0.3365))
+
+
+class SpotRig:
+    def __init__(self, prim_path: str = "/World/Spot", with_arm: bool = True, position=None) -> None:
+        self.with_arm = with_arm
+        self._prim_path = prim_path
+        if with_arm:
+            usd = get_assets_root_path() + "/Isaac/Robots/BostonDynamics/spot/spot_with_arm.usd"
+            spec = get_spot_spec(usd_path=usd)
+        else:
+            spec = get_spot_spec()
+        self._spec = spec
+        self._runner = RobotPolicyRunner(spec, prim_path=prim_path, position=position)
+        self._command = np.zeros(3, dtype=np.float32)
+        self._arm_target = STOW.copy()
+        self._started = False
+        self._arm_dofs: list[int] = []
+
+    @property
+    def physics_dt(self) -> float:
+        return self._runner.physics_dt
+
+    @property
+    def base_link_path(self) -> str:
+        return f"{self._prim_path}/{'base' if self.with_arm else 'body'}"
+
+    @property
+    def wrist_link_path(self) -> str:
+        return f"{self._prim_path}/arm0_link_wr1"
+
+    def spawn(self) -> None:
+        self._runner.spawn()
+        if self.with_arm:
+            # As shipped, PhysX picks the arm's shoulder as the root link. Poses and velocities would then be the
+            # shoulder's, and placing the robot turns its body upside down. Name the body as the root instead.
+            stage = omni.usd.get_context().get_stage()
+            old, new = stage.GetPrimAtPath(self._prim_path), stage.GetPrimAtPath(self.base_link_path)
+            old.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+            UsdPhysics.ArticulationRootAPI.Apply(new)
+            # The solver settings the policy was trained with are read from the root prim, so they move too.
+            new.AddAppliedSchema("PhysxArticulationAPI")
+            for attribute in old.GetAttributes():
+                if attribute.GetName().startswith("physxArticulation:") and attribute.HasAuthoredValue():
+                    new.CreateAttribute(attribute.GetName(), attribute.GetTypeName()).Set(attribute.Get())
+            _use_trained_leg_shapes(stage, self._prim_path)
+            self._runner = RobotPolicyRunner(
+                self._spec, prim_path=self._prim_path, articulation=Articulation(self.base_link_path)
+            )
+
+    def _start(self) -> None:
+        self._runner.restart_from_default_state(self._command)
+        root = self._runner.articulation.link_names[0]
+        if root != self.base_link_path.rsplit("/", 1)[1]:
+            raise RuntimeError(f"the robot's root link is {root}, not its body")
+        names = list(self._runner.articulation.dof_names)
+        wanted = LEG_JOINTS + ((*ARM_JOINTS, GRIPPER_JOINT) if self.with_arm else ())
+        missing = [n for n in wanted if n not in names]
+        if missing:
+            raise RuntimeError(f"robot at {self._prim_path} lacks joints {missing}; it has {names}")
+        if self.with_arm:
+            self._arm_dofs = [names.index(n) for n in (*ARM_JOINTS, GRIPPER_JOINT)]
+            robot = self._runner.articulation
+            full = np.r_[self._arm_target, GRIPPER_CLOSED].astype(np.float32)[None]
+            robot.set_dof_gains(ARM_STIFFNESS, ARM_DAMPING, dof_indices=self._arm_dofs)
+            robot.set_dof_positions(full, dof_indices=self._arm_dofs)  # initial placement only
+            self._send_arm()
+        self._started = True
+
+    def _send_arm(self) -> None:
+        full = np.r_[self._arm_target, GRIPPER_CLOSED].astype(np.float32)[None]
+        self._runner.articulation.set_dof_position_targets(full, dof_indices=self._arm_dofs)
+
+    def step(self, dt: float) -> None:
+        """Call once per physics step."""
+        if not self._started:
+            self._start()
+            return
+        self._runner.step(dt, self._command)
+
+    def set_command(self, vx: float, vy: float, wz: float) -> None:
+        self._command = np.array([vx, vy, wz], dtype=np.float32)
+
+    def set_arm(self, q: np.ndarray) -> None:
+        self._arm_target = np.asarray(q, dtype=float).copy()
+        if self._started:
+            self._send_arm()
+
+    def arm_q(self) -> np.ndarray:
+        q = self._runner.articulation.get_dof_positions(dof_indices=self._arm_dofs[:-1])
+        return q.numpy()[0].astype(float)
+
+    def base_pose(self) -> tuple[np.ndarray, np.ndarray]:
+        """World position and wxyz orientation of the base link."""
+        pos, quat = self._runner.articulation.get_world_poses()
+        return pos.numpy()[0].astype(float), quat.numpy()[0].astype(float)

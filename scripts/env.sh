@@ -18,4 +18,10 @@ case ":${LD_LIBRARY_PATH:-}:" in
   *":$_ros_lib:"*) ;;
   *) export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$_ros_lib" ;;
 esac
+# After logging in again, an old shell still points at the previous session's X credentials.
+if [ -n "${DISPLAY:-}" ] && [ ! -e "${XAUTHORITY:-/nonexistent}" ]; then
+  _xauth="$(find "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" -maxdepth 1 -name '.mutter-Xwaylandauth.*' 2>/dev/null | head -n 1)"
+  if [ -n "$_xauth" ]; then export XAUTHORITY="$_xauth"; fi
+  unset _xauth
+fi
 unset _repo _ros_lib

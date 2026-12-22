@@ -1,0 +1,77 @@
+"""Lidar and hand camera on Spot, published to ROS 2. Import only after SimulationApp has started."""
+
+import isaacsim.core.experimental.utils.app as app_utils
+import numpy as np
+import omni.graph.core as og
+import omni.usd
+import usdrt.Sdf
+from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
+from pxr import Gf, UsdGeom
+
+LIDAR_POSITION = (-0.20, 0.0, 0.25)  # base link frame, behind the stowed arm
+CAMERA_POSITION = (0.10, 0.0, 0.06)  # wrist link frame, just above the gripper
+CAMERA_SIZE = (640, 480)
+CAMERA_SKIP = 4  # frames skipped between images: 50 Hz frames give 10 Hz images
+
+
+def _hand_camera(path: str) -> None:
+    camera = UsdGeom.Camera.Define(omni.usd.get_context().get_stage(), path)
+    camera.GetHorizontalApertureAttr().Set(20.955)
+    camera.GetVerticalApertureAttr().Set(20.955 * CAMERA_SIZE[1] / CAMERA_SIZE[0])
+    camera.GetFocalLengthAttr().Set(18.0)  # about 60 degrees across
+    camera.GetClippingRangeAttr().Set(Gf.Vec2f(0.05, 100.0))
+    # USD cameras look along -Z with +Y up; the wrist points along +X with +Z up. Rows are the camera's axes.
+    pose = Gf.Matrix4d(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, *CAMERA_POSITION, 1)
+    UsdGeom.Xformable(camera).AddTransformOp().Set(pose)
+
+
+def attach_sensors(rig) -> list:
+    """Publish /clock, /points, /hand/rgb, /hand/depth and /hand/camera_info. Keep the returned objects alive."""
+    app_utils.enable_extension("isaacsim.ros2.bridge")
+    app_utils.update_app(steps=2)
+
+    # Example_Rotary scans at 10 Hz, and tick_rate must equal the scan rate.
+    lidar = Lidar.create(
+        path=f"{rig.base_link_path}/lidar",
+        config="Example_Rotary",
+        tick_rate=10.0,
+        translations=np.array([LIDAR_POSITION]),
+    )
+    sensor = LidarSensor(lidar, annotators=[])
+    sensor.attach_writer("RtxLidarROS2PublishPointCloud", topicName="points", frameId="lidar")
+
+    camera_path = f"{rig.wrist_link_path}/hand_camera"
+    _hand_camera(camera_path)
+    keys = og.Controller.Keys
+    images = {"Rgb": ("rgb", "hand/rgb"), "Depth": ("depth", "hand/depth")}
+    og.Controller.edit(
+        {"graph_path": "/World/SensorGraph", "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: [
+                ("Tick", "omni.graph.action.OnPlaybackTick"),
+                ("SimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+                ("Clock", "isaacsim.ros2.bridge.ROS2PublishClock"),
+                ("Render", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
+                ("Info", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
+                *((name, "isaacsim.ros2.bridge.ROS2CameraHelper") for name in images),
+            ],
+            keys.CONNECT: [
+                ("Tick.outputs:tick", "Clock.inputs:execIn"),
+                ("SimTime.outputs:simulationTime", "Clock.inputs:timeStamp"),
+                ("Tick.outputs:tick", "Render.inputs:execIn"),
+                *((f"Render.outputs:{o}", f"{n}.inputs:{i}") for n in ("Info", *images)
+                  for o, i in (("execOut", "execIn"), ("renderProductPath", "renderProductPath"))),
+            ],
+            keys.SET_VALUES: [
+                ("Render.inputs:cameraPrim", [usdrt.Sdf.Path(camera_path)]),
+                ("Render.inputs:width", CAMERA_SIZE[0]),
+                ("Render.inputs:height", CAMERA_SIZE[1]),
+                ("Info.inputs:topicName", "hand/camera_info"),
+                *((f"{n}.inputs:frameId", "hand_camera") for n in ("Info", *images)),
+                *((f"{n}.inputs:frameSkipCount", CAMERA_SKIP) for n in ("Info", *images)),
+                *((f"{n}.inputs:type", kind) for n, (kind, _) in images.items()),
+                *((f"{n}.inputs:topicName", topic) for n, (_, topic) in images.items()),
+            ],
+        },
+    )
+    return [lidar, sensor]
