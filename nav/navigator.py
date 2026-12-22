@@ -1,5 +1,6 @@
 """Go to registered points by name, on the map, with Nav2. Runs in the ROS container."""
 
+import itertools
 import json
 import math
 import sys
@@ -12,13 +13,15 @@ from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 from nav_msgs.msg import Odometry
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.time import Time
 from std_msgs.msg import Bool
 from std_srvs.srv import Empty
+from tf2_ros import Buffer, TransformException, TransformListener
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from nav.watch import Watch
+from nav.watch import Watch, after_stop
 from spotdemo.building import POINTS, Pose2D
 from spotdemo.pose import to_map, to_quat
 
@@ -30,7 +33,7 @@ SETTLE_S = 5.0
 @dataclass(frozen=True)
 class GoResult:
     ok: bool
-    reason: str | None  # unknown_point, unreachable, timeout, fell, localization_lost
+    reason: str | None  # unknown_point, unreachable, timeout, fell, localization_lost, off_target
     seconds: float
 
 
@@ -42,6 +45,8 @@ class Navigator:
         self._fallen, self._spread, self._still_since = False, 0.0, None
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._initial = self._nav.create_publisher(PoseWithCovarianceStamped, "initialpose", 1)
+        self._tf = Buffer()
+        self._listener = TransformListener(self._tf, self._nav)
         self._settle = self._nav.create_client(Empty, "request_nomotion_update")
         self._nav.create_subscription(Bool, "robot/fallen", self._on_fallen, latched)
         self._nav.create_subscription(PoseWithCovarianceStamped, "amcl_pose", self._on_estimate, latched)
@@ -89,12 +94,24 @@ class Navigator:
         for i, sigma in ((0, START_SIGMA_M), (7, START_SIGMA_M), (35, START_SIGMA_RAD)):
             rough.pose.covariance[i] = sigma**2
         self._initial.publish(rough)
-        end = self.now() + SETTLE_S
+        self._look_around(SETTLE_S)
+
+    def _look_around(self, seconds: float) -> None:
+        """Let the localization use the lidar although the robot does not move."""
+        end = self.now() + seconds
         while self.now() < end:
             self._settle.call_async(Empty.Request())
             next_scan = self.now() + 0.2
             while self.now() < next_scan:
                 rclpy.spin_once(self._nav, timeout_sec=0.05)
+
+    def _distance_to(self, goal: Pose2D) -> float:
+        """By the robot's own estimate."""
+        try:
+            at = self._tf.lookup_transform("map", "base_footprint", Time()).transform.translation
+        except TransformException:
+            return math.inf
+        return math.hypot(at.x - goal.x, at.y - goal.y)
 
     def _wait_until_still(self, patience_s: float = 10.0) -> None:
         self._still_since, end = None, self.now() + patience_s
@@ -106,15 +123,25 @@ class Navigator:
         start = self.now()
         if point not in POINTS:
             return GoResult(False, "unknown_point", 0.0)
-        reason = None
-        if not self._nav.goToPose(self._stamped(to_map(POINTS[point], self.origin))):
-            reason = "unreachable"
-        watch = Watch(start, timeout_s)
+        goal, watch = to_map(POINTS[point], self.origin), Watch(start, timeout_s)
+        for attempt in itertools.count(1):
+            reason = self._walk_to(goal, watch)
+            self._wait_until_still()
+            if reason is None:
+                self._look_around(1.0)
+                verdict = after_stop(self._distance_to(goal), attempt)
+                if verdict == "again":
+                    continue
+                reason = None if verdict == "arrived" else verdict
+            return GoResult(reason is None, reason, self.now() - start)
+
+    def _walk_to(self, goal: Pose2D, watch: Watch) -> str | None:
+        """One try with Nav2; returns the reason if it fails."""
+        reason = None if self._nav.goToPose(self._stamped(goal)) else "unreachable"
         while reason is None and not self._nav.isTaskComplete():
             reason = watch.problem(self.now(), self._fallen, self._spread)
             if reason:
                 self._nav.cancelTask()
         if reason is None and self._nav.getResult() != TaskResult.SUCCEEDED:
             reason = "fell" if self._fallen else "unreachable"
-        self._wait_until_still()
-        return GoResult(reason is None, reason, self.now() - start)
+        return reason

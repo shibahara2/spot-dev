@@ -219,7 +219,8 @@ def patrol(args) -> int:
             unharmed = result["fell"] and standing
         else:
             unharmed = not result["fell"] and result["min_clearance_m"] > 0 and standing
-        result["passed"] = unharmed and bool(arrivals) and arrivals[-1].reason in args.expect
+        precise = all(p["position_error_m"] <= 0.20 for p in result["points"] if p["ok"])
+        result["passed"] = unharmed and precise and bool(arrivals) and arrivals[-1].reason in args.expect
     walked = float(np.hypot(np.diff(truth["x"]), np.diff(truth["y"])).sum())
     draw_track(REPO / "maps/floor1.yaml", truth, REPO / f"results/{args.name}_track.png")
     extra = {"seed": args.seed, "realtime_factor": float(truth["realtime_factor"]), "walked_m": walked}

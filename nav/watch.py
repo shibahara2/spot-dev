@@ -20,3 +20,20 @@ class Watch:
         elif now - self._bad_since > LOST_AFTER_S:
             return "localization_lost"
         return "timeout" if now > self._end else None
+
+
+GOOD_M = 0.10
+REQUIRED_M = 0.20  # requirement R3
+MAX_ATTEMPTS = 4
+
+
+def after_stop(error_m: float, attempt: int) -> str:
+    """What to do once the robot stands: it slides on by some centimetres after the last command.
+
+    error_m is the distance to the goal by the robot's own estimate.
+    """
+    if error_m <= GOOD_M:
+        return "arrived"
+    if attempt < MAX_ATTEMPTS:
+        return "again"
+    return "arrived" if error_m <= REQUIRED_M else "off_target"

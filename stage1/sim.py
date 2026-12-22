@@ -50,6 +50,7 @@ PUSH_N = 6000.0  # half a metre above the body, for one physics step (2 ms) per 
 
 def main() -> int:
     from isaacsim.core.experimental.prims import RigidPrim
+    from isaacsim.core.rendering_manager import ViewportManager
 
     world = World(app)
     build(FLOOR1)
@@ -95,6 +96,9 @@ def main() -> int:
             high = rig.base_pose()[0] + (0.0, 0.0, 0.5)
             body.apply_forces_and_torques_at_pos(forces=np.array([[0.0, PUSH_N, 0.0]]), positions=high[None])
         io.step(FRAME_DT)
+        if not args.headless:  # follow the robot from above and behind the south wall's side
+            ViewportManager.set_camera_view("/OmniverseKit_Persp", eye=[pose.x - 2.6, pose.y - 2.6, 3.4],
+                                            target=[pose.x + 0.6, pose.y + 0.6, 0.4])  # fmt: skip
         world.frame()
         pos, quat = rig.base_pose()
         rpy = to_rpy(quat)
