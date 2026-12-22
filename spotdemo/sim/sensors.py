@@ -6,12 +6,13 @@ import omni.graph.core as og
 import omni.usd
 import usdrt.Sdf
 from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
-from pxr import Gf, UsdGeom
+from pxr import Gf, Sdf, UsdGeom
 
-LIDAR_POSITION = (-0.20, 0.0, 0.25)  # base link frame, behind the stowed arm
+LIDAR_POSITION = (-0.25, 0.14, 0.42)  # base link frame, beside and above the carried arm
 CAMERA_POSITION = (0.10, 0.0, 0.06)  # wrist link frame, just above the gripper
 CAMERA_SIZE = (640, 480)
-CAMERA_SKIP = 4  # frames skipped between images: 50 Hz frames give 10 Hz images
+SENSOR_HZ = 10.0
+LIDAR_VARIANT = "OS1_REV6_32ch10hz1024res"  # an Ouster OS1 with 32 beams
 
 
 def _hand_camera(path: str) -> None:
@@ -23,6 +24,7 @@ def _hand_camera(path: str) -> None:
     # USD cameras look along -Z with +Y up; the wrist points along +X with +Z up. Rows are the camera's axes.
     pose = Gf.Matrix4d(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, *CAMERA_POSITION, 1)
     UsdGeom.Xformable(camera).AddTransformOp().Set(pose)
+    camera.GetPrim().CreateAttribute("omni:sensor:tickRate", Sdf.ValueTypeNames.Float).Set(SENSOR_HZ)
 
 
 def attach_sensors(rig) -> list:
@@ -30,11 +32,12 @@ def attach_sensors(rig) -> list:
     app_utils.enable_extension("isaacsim.ros2.bridge")
     app_utils.update_app(steps=2)
 
-    # Example_Rotary scans at 10 Hz, and tick_rate must equal the scan rate.
+    # tick_rate must equal the scan rate of the chosen configuration.
     lidar = Lidar.create(
         path=f"{rig.base_link_path}/lidar",
-        config="Example_Rotary",
-        tick_rate=10.0,
+        config="OS1",
+        variant=LIDAR_VARIANT,
+        tick_rate=SENSOR_HZ,
         translations=np.array([LIDAR_POSITION]),
     )
     sensor = LidarSensor(lidar, annotators=[])
@@ -68,7 +71,6 @@ def attach_sensors(rig) -> list:
                 ("Render.inputs:height", CAMERA_SIZE[1]),
                 ("Info.inputs:topicName", "hand/camera_info"),
                 *((f"{n}.inputs:frameId", "hand_camera") for n in ("Info", *images)),
-                *((f"{n}.inputs:frameSkipCount", CAMERA_SKIP) for n in ("Info", *images)),
                 *((f"{n}.inputs:type", kind) for n, (kind, _) in images.items()),
                 *((f"{n}.inputs:topicName", topic) for n, (_, topic) in images.items()),
             ],

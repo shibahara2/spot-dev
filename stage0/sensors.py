@@ -13,11 +13,13 @@ from isaacsim import SimulationApp
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--headless", action="store_true")
-parser.add_argument("--seconds", type=float, default=60.0, help="simulated seconds to run")
+parser.add_argument("--seconds", type=float, default=24.0, help="simulated seconds to run")
 args = parser.parse_args()
-app = SimulationApp({"headless": args.headless})
+app = SimulationApp({"headless": args.headless})  # "enable_motion_bvh" hangs at startup on GB10
 
 import numpy as np
+import omni.usd
+from pxr import Gf, UsdGeom, UsdPhysics
 
 from spotdemo.result import write_result
 from spotdemo.sim.rig import SpotRig
@@ -25,11 +27,35 @@ from spotdemo.sim.sensors import attach_sensors
 from spotdemo.sim.world import World
 
 LOOK_AHEAD = np.array([0.0, -1.6, 1.8, 0.0, -0.2, 0.0])
-STAND_S = 20.0
+STAND_S = 6.0
+
+
+# centre, size, colour: a room with a few things in it
+ROOM = [
+    ((3.0, 4.0, 1.25), (12.0, 0.1, 2.5), (0.7, 0.7, 0.75)),
+    ((3.0, -4.0, 1.25), (12.0, 0.1, 2.5), (0.7, 0.7, 0.75)),
+    ((9.0, 0.0, 1.25), (0.1, 8.0, 2.5), (0.75, 0.7, 0.6)),
+    ((-3.0, 0.0, 1.25), (0.1, 8.0, 2.5), (0.75, 0.7, 0.6)),
+    ((7.0, 1.0, 0.9), (0.8, 1.0, 1.8), (0.2, 0.5, 0.3)),
+    ((6.0, -1.2, 0.4), (0.8, 0.8, 0.8), (0.8, 0.3, 0.1)),
+    ((8.9, -0.5, 1.6), (0.1, 0.5, 0.3), (0.1, 0.2, 0.9)),
+]
+
+
+def build_room() -> None:
+    stage = omni.usd.get_context().get_stage()
+    for i, (centre, size, colour) in enumerate(ROOM):
+        box = UsdGeom.Cube.Define(stage, f"/World/Room/box_{i}")
+        box.GetSizeAttr().Set(1.0)
+        box.AddTranslateOp().Set(Gf.Vec3d(*centre))
+        box.AddScaleOp().Set(Gf.Vec3f(*size))
+        box.GetDisplayColorAttr().Set([Gf.Vec3f(*colour)])
+        UsdPhysics.CollisionAPI.Apply(box.GetPrim())
 
 
 def main() -> int:
-    world = World(app, "/Isaac/Environments/Simple_Warehouse/warehouse_with_forklifts.usd")
+    world = World(app)
+    build_room()
     rig = SpotRig()
     world.add_rig(rig)
     keep = attach_sensors(rig)  # noqa: F841 - the publishers stop when these are collected
