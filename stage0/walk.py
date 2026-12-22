@@ -56,7 +56,7 @@ def main() -> int:
         for _ in range(round(seconds / FRAME_DT)):
             world.frame()
             pos, quat = rig.base_pose()
-            log.append((world.time, pos, to_rpy(quat), (vx, 0.0, wz)))
+            log.append((world.time, pos, to_rpy(quat), rig.command()))
             if rig.with_arm:
                 arm_error = max(arm_error, float(np.abs(rig.arm_q() - STOW).max()))
             observer.look(pos + np.array([-1.8, -2.2, 0.9]), pos)

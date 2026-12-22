@@ -7,7 +7,9 @@ import numpy as np
 
 ARM_JOINTS = ("arm0_sh0", "arm0_sh1", "arm0_el0", "arm0_el1", "arm0_wr0", "arm0_wr1")
 GRIPPER_JOINT = "arm0_f1x"
-STOW = np.array([0.0, -3.13, 3.06, 0.0, 0.0, 0.0])
+# Carrying pose: laid back over the body with the wrist folded. The folded pose Spot ships in puts the arm's weight
+# in front of the body, and the walking policy, trained without an arm, then walks 40% faster than commanded.
+STOW = np.array([0.0, -2.95, 0.10, 0.0, 1.667, 0.0])
 GRIPPER_CLOSED = 0.0
 
 

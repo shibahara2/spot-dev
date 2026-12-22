@@ -11,11 +11,13 @@ from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, UsdGeom, UsdPhysics
 
 from spotdemo.arm_kin import ARM_JOINTS, GRIPPER_CLOSED, GRIPPER_JOINT, STOW
+from spotdemo.ramp import ramp
 
 LEG_JOINTS = tuple(f"{leg}_{joint}" for joint in ("hx", "hy", "kn") for leg in ("fl", "fr", "hl", "hr"))
 LEGS = ("fl", "fr", "hl", "hr")
-ARM_STIFFNESS = 120.0
-ARM_DAMPING = 10.0
+ARM_STIFFNESS = 400.0
+ARM_DAMPING = 40.0
+MAX_ACCELERATION = np.array([0.5, 0.5, 1.0])  # m/s^2, m/s^2, rad/s^2
 
 
 def _use_trained_leg_shapes(stage, prim_path: str) -> None:
@@ -60,7 +62,8 @@ class SpotRig:
             spec = get_spot_spec()
         self._spec = spec
         self._runner = RobotPolicyRunner(spec, prim_path=prim_path, position=position)
-        self._command = np.zeros(3, dtype=np.float32)
+        self._command = np.zeros(3)
+        self._wanted_command = np.zeros(3)
         self._arm_target = STOW.copy()
         self._started = False
         self._arm_dofs: list[int] = []
@@ -97,7 +100,7 @@ class SpotRig:
             )
 
     def _start(self) -> None:
-        self._runner.restart_from_default_state(self._command)
+        self._runner.restart_from_default_state(self._command.astype(np.float32))
         root = self._runner.articulation.link_names[0]
         if root != self.base_link_path.rsplit("/", 1)[1]:
             raise RuntimeError(f"the robot's root link is {root}, not its body")
@@ -124,10 +127,16 @@ class SpotRig:
         if not self._started:
             self._start()
             return
-        self._runner.step(dt, self._command)
+        self._command = ramp(self._command, self._wanted_command, MAX_ACCELERATION, dt)
+        self._runner.step(dt, self._command.astype(np.float32))
 
     def set_command(self, vx: float, vy: float, wz: float) -> None:
-        self._command = np.array([vx, vy, wz], dtype=np.float32)
+        """Ask for a body velocity; the robot is ramped towards it."""
+        self._wanted_command = np.array([vx, vy, wz], dtype=float)
+
+    def command(self) -> np.ndarray:
+        """The ramped velocity command the policy is following now."""
+        return self._command.copy()
 
     def set_arm(self, q: np.ndarray) -> None:
         self._arm_target = np.asarray(q, dtype=float).copy()
