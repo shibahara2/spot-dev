@@ -172,7 +172,8 @@ def make_map(args) -> int:
         time.sleep(5)  # the map is redrawn every 2 s
         target = f"/workspace/results/{args.name}_map"
         saver = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", target]
-        saver += ["--ros-args", "-p", "use_sim_time:=true"]
+        # by default it gives up after 2 s, no longer than the map takes to be redrawn
+        saver += ["--ros-args", "-p", "use_sim_time:=true", "-p", "save_map_timeout:=20.0"]
         session.start_ros("saver", saver)
         session.wait("saver", 60)
         session.stop("sim")
