@@ -24,7 +24,7 @@ def run(ctrl, wall_x, stiffness, blocked=False):
         if not blocked:
             step = target - tip
             tip = tip + step * min(1.0, 0.01 / max(np.linalg.norm(step), 1e-9))
-    return SimpleNamespace(tip=tip, max_force=max_force, max_x=max_x)
+    return SimpleNamespace(tip=tip, max_force=max_force, max_x=max_x, end_force=force)
 
 
 def test_press_touches_and_retracts():
@@ -59,3 +59,17 @@ def test_contact_during_approach_is_not_a_press():
     c = PressController(B, N)
     c.update(0.0, np.array([0.5, 0, 1.0]), 6.0)
     assert c.state == "APPROACH"
+
+
+def test_obstacle_before_the_button_is_released_after_the_abort():
+    c = PressController(B, N)
+    out = run(c, wall_x=0.85, stiffness=2000)
+    assert (c.state, c.reason) == ("FAILED", "force_abort")
+    assert out.end_force == 0.0
+
+
+def test_contact_well_before_the_button_is_not_a_press():
+    c = PressController(B, N)
+    out = run(c, wall_x=0.896, stiffness=2000)
+    assert (c.state, c.reason) == ("FAILED", "early_contact")
+    assert out.end_force == 0.0

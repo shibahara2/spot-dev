@@ -21,6 +21,16 @@ URL = os.environ.get("VLM_URL", "http://localhost:8080/v1")
 MODEL = os.environ.get("VLM_MODEL", "qwen3.6-35b-a3b")
 REQUESTS = 10
 MIN_FREE_GB = 10.0
+HEARTBEAT = Path("results/sensors_alive")  # stage0/sensors.py touches this while it runs
+
+
+def simulator_alive() -> bool:
+    return HEARTBEAT.exists() and time.time() - HEARTBEAT.stat().st_mtime < 5.0
+
+
+def judge(answers: list[str], wanted: int, simulator_alive: bool, free_gb: float) -> bool:
+    good = [a for a in answers if a and a.strip()]
+    return len(good) == wanted and simulator_alive and free_gb >= MIN_FREE_GB
 
 
 def available_gb() -> float:
@@ -43,6 +53,7 @@ def ask(picture: str) -> tuple[float, str]:
 
 
 def main() -> int:
+    alive = simulator_alive()
     picture = base64.b64encode(Path("results/hand_rgb.png").read_bytes()).decode()
     lowest = [available_gb()]
     done = threading.Event()
@@ -52,24 +63,26 @@ def main() -> int:
             lowest[0] = min(lowest[0], available_gb())
 
     threading.Thread(target=watch, daemon=True).start()
-    seconds, text, errors = [], "", []
+    seconds, answers, errors = [], [], []
     for _ in range(REQUESTS):
         try:
             took, text = ask(picture)
             seconds.append(took)
+            answers.append(text)
         except OSError as error:
             errors.append(str(error))
     done.set()
-    passed = len(seconds) == REQUESTS and all(text) and lowest[0] >= MIN_FREE_GB
+    alive = alive and simulator_alive()
+    passed = judge(answers, REQUESTS, alive, lowest[0])
     return write_result(
         "load",
         passed,
         {
-            "answers": len(seconds),
+            "answers": answers,
+            "simulator_alive": alive,
             "median_s": statistics.median(seconds) if seconds else None,
             "slowest_s": max(seconds, default=None),
             "lowest_free_gb": lowest[0],
-            "last_answer": text,
             "errors": errors,
         },
     )

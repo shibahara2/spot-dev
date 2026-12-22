@@ -69,7 +69,7 @@ def main() -> int:
         world.frame()
     print("sensors: publishing", flush=True)
     start, begun = time.monotonic(), world.time
-    lowest, walking = np.inf, False
+    lowest, walking, beat = np.inf, False, -1.0
     while world.time < args.seconds:
         if world.time > STAND_S:  # put the arm away over 2 s, then walk
             rig.set_arm(LOOK_AHEAD + (STOW - LOOK_AHEAD) * min(1.0, (world.time - STAND_S) / 2.0))
@@ -78,6 +78,9 @@ def main() -> int:
             rig.unplant()
             rig.set_command(0.3, 0.0, 0.0)
         world.frame()
+        if world.time - beat > 0.5:
+            beat = world.time
+            Path("results/sensors_alive").touch()  # stage0/load_test.py checks that this keeps changing
         lowest = min(lowest, rig.base_pose()[0][2])
     factor = (world.time - begun) / (time.monotonic() - start)
     return write_result("sensors_sim", lowest > 0.30, {"realtime_factor": factor, "min_height_m": lowest})

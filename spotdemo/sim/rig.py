@@ -177,7 +177,9 @@ class SpotRig:
         self._planted = False
 
     def set_command(self, vx: float, vy: float, wz: float) -> None:
-        """Ask for a body velocity; the robot is ramped towards it."""
+        """Ask for a body velocity; the robot is ramped towards it. Ignored while planted."""
+        if self._planted:
+            return  # kept, it would set the robot walking the moment it is unplanted
         self._wanted_command = np.array([vx, vy, wz], dtype=float)
 
     def command(self) -> np.ndarray:

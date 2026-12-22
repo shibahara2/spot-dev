@@ -52,3 +52,27 @@ def test_yaw_wraparound_is_handled():
     rpy = rpy.copy()
     rpy[:, 2] = (rpy[:, 2] + 3.0 + np.pi) % (2 * np.pi) - np.pi
     assert evaluate_walk(t, pos, rpy, cmd)["yaw_ratio"] == pytest.approx(1.0, abs=0.02)
+
+
+def test_walking_backwards_fails():
+    assert not evaluate_walk(*make(-0.5, 0.5))["passed"]
+
+
+def test_walking_sideways_fails():
+    t, pos, rpy, cmd = make(0.5, 0.5)
+    assert not evaluate_walk(t, pos[:, [1, 0, 2]], rpy, cmd)["passed"]
+
+
+def test_forward_is_judged_along_the_robots_heading():
+    t, pos, rpy, cmd = make(0.5, 0.5)
+    rpy = rpy.copy()
+    rpy[:, 2] += np.pi / 2
+    assert evaluate_walk(t, np.c_[-pos[:, 1], pos[:, 0], pos[:, 2]], rpy, cmd)["passed"]
+
+
+def test_shift_while_turning_is_reported():
+    t, pos, rpy, cmd = make(0.5, 0.5)
+    pos = pos.copy()
+    pos[400:600, 1] += np.linspace(0, 0.4, 200)
+    pos[600:, 1] += 0.4
+    assert evaluate_walk(t, pos, rpy, cmd)["turn_shift_m"] == pytest.approx(0.4, abs=0.01)

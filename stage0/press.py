@@ -135,6 +135,7 @@ def main() -> int:
         frame()
     home = rig.base_pose()[0]
     rig.plant()
+    rig.set_command(0.3, 0.0, 0.0)  # must be ignored: a navigation stack may keep sending
     sweep(READY, 3.0)
     observer.save(f"results/{name}_ready.png")
 
@@ -161,6 +162,8 @@ def main() -> int:
         frame()
     stowed = bool(np.abs(rig.arm_q() - STOW).max() < 0.10)
     rig.unplant()  # the press only counts if the robot can walk away afterwards
+    frame()
+    stale = bool(np.any(rig.command()))
     rig.set_command(-0.3, 0.0, 0.0)
     before = rig.base_pose()[0]
     for _ in range(round(3 / FRAME_DT)):
@@ -170,7 +173,7 @@ def main() -> int:
 
     fell = seen["low"] < 0.30
     lit = bool(button and button.lit)
-    left = 0.4 <= backed_off <= 1.2
+    left = 0.4 <= backed_off <= 1.2 and not stale
     if args.no_button:
         passed = (press.state, press.reason) == ("FAILED", "not_reached") and stowed and left and not fell
     else:
@@ -189,6 +192,7 @@ def main() -> int:
             "closest_tip_m": seen["miss"],
             "base_drift_m": float(np.linalg.norm((before - home)[:2])),
             "backed_off_m": backed_off,
+            "stale_command": stale,
         },
     )
 
