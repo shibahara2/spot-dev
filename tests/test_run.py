@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from stage1.run import REPO, Session, SessionError, discard_results, run_mode
+from stage1.run import REPO, Session, SessionError, check_boxes, discard_results, run_mode
 
 
 def alive(pid):
@@ -95,3 +95,11 @@ def test_a_broken_run_is_recorded_as_failed(tmp_path):
 
     assert run_mode(broken, argparse.Namespace(name="a"), tmp_path) == 1
     assert json.loads((tmp_path / "a.json").read_text())["passed"] is False
+
+
+def test_a_box_waiting_for_a_point_the_route_never_leaves_is_refused():
+    box = ["crate", "6.5", "2.5", "0.8", "0.8", "0.8"]
+    check_boxes([[*box, "home"]], ["home", "elevator"])
+    for trigger in ("transfromer_1", "elevator"):  # misspelt; and the last point, which is never left
+        with pytest.raises(SystemExit):
+            check_boxes([[*box, trigger]], ["home", "elevator"])

@@ -8,9 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import rclpy
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
-from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
+from nav2_msgs.action import NavigateToPose
+from nav2_simple_commander.robot_navigator import BasicNavigator
 from nav_msgs.msg import Odometry
+from rclpy.action import ActionClient
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
@@ -28,12 +31,14 @@ from spotdemo.pose import to_map, to_quat
 STILL_S = 1.0  # standing this long counts as having stopped
 START_SIGMA_M, START_SIGMA_RAD = 0.4, 0.25  # how rough the pose given to start() may be
 SETTLE_S = 5.0
+ANSWER_S = 10.0  # real seconds Nav2 may take to answer; a dead one never does
 
 
 @dataclass(frozen=True)
 class GoResult:
     ok: bool
-    reason: str | None  # unknown_point, unreachable, timeout, fell, localization_lost, off_target
+    # unknown_point, unreachable, timeout, fell, localization_lost, off_target, still_moving, navigation_down
+    reason: str | None
     seconds: float
 
 
@@ -45,6 +50,7 @@ class Navigator:
         self._fallen, self._spread, self._still_since = False, 0.0, None
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._initial = self._nav.create_publisher(PoseWithCovarianceStamped, "initialpose", 1)
+        self._client = ActionClient(self._nav, NavigateToPose, "navigate_to_pose")
         self._tf = Buffer()
         self._listener = TransformListener(self._tf, self._nav)
         self._settle = self._nav.create_client(Empty, "request_nomotion_update")
@@ -113,22 +119,27 @@ class Navigator:
             return math.inf
         return math.hypot(at.x - goal.x, at.y - goal.y)
 
-    def _wait_until_still(self, patience_s: float = 10.0) -> None:
+    def _wait_until_still(self, patience_s: float = 10.0) -> bool:
         self._still_since, end = None, self.now() + patience_s
-        while self.now() < end and not (self._still_since and self.now() - self._still_since >= STILL_S):
+        while self.now() < end and not self._fallen:
+            if self._still_since is not None and self.now() - self._still_since >= STILL_S:
+                return True
             rclpy.spin_once(self._nav, timeout_sec=0.1)
+        return False
 
     def go_to(self, point: str, timeout_s: float = 180.0) -> GoResult:
-        """Walk to a registered point on this floor. Returns only once the robot stands still."""
+        """Walk to a registered point on this floor. ok means that the robot stands there, on its feet."""
         start = self.now()
         if point not in POINTS:
             return GoResult(False, "unknown_point", 0.0)
         goal, watch = to_map(POINTS[point], self.origin), Watch(start, timeout_s)
         for attempt in itertools.count(1):
             reason = self._walk_to(goal, watch)
-            self._wait_until_still()
+            still = self._wait_until_still()
             if reason is None:
                 self._look_around(1.0)
+                reason = "fell" if self._fallen else None if still else "still_moving"  # it may fall while stopping
+            if reason is None:
                 verdict = after_stop(self._distance_to(goal), attempt)
                 if verdict == "again":
                     continue
@@ -136,12 +147,30 @@ class Navigator:
             return GoResult(reason is None, reason, self.now() - start)
 
     def _walk_to(self, goal: Pose2D, watch: Watch) -> str | None:
-        """One try with Nav2; returns the reason if it fails."""
-        reason = None if self._nav.goToPose(self._stamped(goal)) else "unreachable"
-        while reason is None and not self._nav.isTaskComplete():
+        """One try with Nav2; returns the reason if it fails.
+
+        BasicNavigator.goToPose and cancelTask would wait for ever for a Nav2 that has died.
+        """
+        if not self._client.wait_for_server(timeout_sec=ANSWER_S):
+            return "navigation_down"
+        handle = self._answer(self._client.send_goal_async(NavigateToPose.Goal(pose=self._stamped(goal))))
+        if handle is None:
+            return "navigation_down"
+        if not handle.accepted:
+            return "unreachable"
+        outcome = handle.get_result_async()
+        while not outcome.done():
+            rclpy.spin_until_future_complete(self._nav, outcome, timeout_sec=0.1)
             reason = watch.problem(self.now(), self._fallen, self._spread)
+            if reason is None and not outcome.done() and not self._client.server_is_ready():
+                reason = "navigation_down"
             if reason:
-                self._nav.cancelTask()
-        if reason is None and self._nav.getResult() != TaskResult.SUCCEEDED:
-            reason = "fell" if self._fallen else "unreachable"
-        return reason
+                self._answer(handle.cancel_goal_async())
+                return reason
+        if outcome.result().status == GoalStatus.STATUS_SUCCEEDED:
+            return None
+        return "fell" if self._fallen else "unreachable"
+
+    def _answer(self, future):
+        rclpy.spin_until_future_complete(self._nav, future, timeout_sec=ANSWER_S)
+        return future.result() if future.done() else None

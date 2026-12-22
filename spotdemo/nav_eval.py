@@ -9,6 +9,8 @@ from spotdemo.building import PATROL, POINTS, Box, Pose2D, clearance
 from spotdemo.gait_eval import MAX_TILT_RAD, MIN_HEIGHT_M
 from spotdemo.odometry import wrap
 
+TOLERANCE_M = 0.20  # requirement R3
+
 
 @dataclass(frozen=True)
 class Arrival:
@@ -38,7 +40,9 @@ def motion_faults(truth: dict, boxes) -> dict:
     return {"fell": fell, "min_clearance_m": closest[0], "min_clearance_at_s": closest[1]}
 
 
-def evaluate_patrol(truth: dict, arrivals: list[Arrival], boxes, tolerance_m: float = 0.20, route=PATROL) -> dict:
+def evaluate_patrol(
+    truth: dict, arrivals: list[Arrival], boxes, tolerance_m: float = TOLERANCE_M, route=PATROL, boxes_wanted: int = 0
+) -> dict:
     """Passes only when every point of the route was reached for real, without touching anything or falling."""
     rows = []
     for a in arrivals:
@@ -59,5 +63,27 @@ def evaluate_patrol(truth: dict, arrivals: list[Arrival], boxes, tolerance_m: fl
     faults = motion_faults(truth, boxes)
     complete = tuple(a.point for a in arrivals) == tuple(route) and all(a.ok for a in arrivals)
     worst = max((r["position_error_m"] for r in rows), default=float("inf"))
-    passed = complete and worst <= tolerance_m and not faults["fell"] and faults["min_clearance_m"] > 0
-    return {"passed": passed, "complete": complete, "worst_position_error_m": worst, "points": rows} | faults
+    boxes_placed = len(truth["boxes"])
+    as_asked = complete and boxes_placed == boxes_wanted
+    passed = as_asked and worst <= tolerance_m and not faults["fell"] and faults["min_clearance_m"] > 0
+    return {
+        "passed": passed,
+        "complete": complete,
+        "worst_position_error_m": worst,
+        "points": rows,
+        "boxes": boxes_placed,
+        "boxes_wanted": boxes_wanted,
+    } | faults
+
+
+def expected_failure(result: dict, arrivals: list[Arrival], route, reasons, standing: bool) -> bool:
+    """Judge a run that should fail at the last point of its route, for one of these reasons, and unharmed."""
+    if not arrivals or tuple(a.point for a in arrivals) != tuple(route) or arrivals[-1].reason not in reasons:
+        return False
+    if not standing or result["boxes"] != result["boxes_wanted"]:
+        return False
+    if any(p["position_error_m"] > TOLERANCE_M for p in result["points"] if p["ok"]):
+        return False
+    if "fell" in reasons:  # the shove itself may throw the robot against something
+        return result["fell"]
+    return not result["fell"] and result["min_clearance_m"] > 0

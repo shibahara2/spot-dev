@@ -165,7 +165,9 @@ local_costmap:
           max_obstacle_height: 2.0
           min_obstacle_height: -0.1
           raytrace_max_range: 9.0
-          raytrace_min_range: 0.0
+          # The lidar sits 0.96 m high and looks down 22 degrees: nearer than 2 m it misses things below 0.15 m, and
+          # nearer than 1.4 m things below 0.4 m. What it saw before must stay there until the robot has moved on.
+          raytrace_min_range: 2.0
           obstacle_max_range: 8.0
           obstacle_min_range: 0.0
       inflation_layer:
@@ -203,7 +205,9 @@ global_costmap:
           max_obstacle_height: 2.0
           min_obstacle_height: -0.1
           raytrace_max_range: 9.0
-          raytrace_min_range: 0.0
+          # The lidar sits 0.96 m high and looks down 22 degrees: nearer than 2 m it misses things below 0.15 m, and
+          # nearer than 1.4 m things below 0.4 m. What it saw before must stay there until the robot has moved on.
+          raytrace_min_range: 2.0
           obstacle_max_range: 8.0
           obstacle_min_range: 0.0
       inflation_layer:

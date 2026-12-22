@@ -188,13 +188,20 @@ def make_map(args) -> int:
     return write_result(args.name, passed, result | faults | {"seed": args.seed})
 
 
+def check_boxes(boxes, route) -> None:
+    for name, *_, trigger in boxes:
+        if trigger not in route[:-1]:
+            raise SystemExit(f"box {name} waits for the robot to leave {trigger}, which this route never does")
+
+
 def patrol(args) -> int:
     from spotdemo.building import FLOOR1, PATROL
-    from spotdemo.nav_eval import Arrival, evaluate_patrol, load_truth
+    from spotdemo.nav_eval import Arrival, evaluate_patrol, expected_failure, load_truth
     from spotdemo.result import write_result
     from spotdemo.track_plot import draw_track
 
     route = args.route or list(PATROL)
+    check_boxes(args.box, route)
     boxes = [word for box in args.box for word in ("--box", *box)]
     with Session(args.name, args.domain) as session:
         session.start_ros("nav", ["ros2", "launch", "nav/nav.launch.py"])
@@ -213,19 +220,14 @@ def patrol(args) -> int:
         for a in json.loads((REPO / f"results/{args.name}_arrivals.json").read_text())
     ]
     truth = load_truth(REPO / f"results/{args.name}_truth.npz")
-    result = evaluate_patrol(truth, arrivals, FLOOR1, route=route)
-    if args.expect:  # a run that should fail in a particular way, unharmed
+    result = evaluate_patrol(truth, arrivals, FLOOR1, route=route, boxes_wanted=len(args.box))
+    if args.expect:
         standing = bool((truth["wanted"][-1] == 0).all())
-        if "fell" in args.expect:  # the shove itself may throw the robot against something
-            unharmed = result["fell"] and standing
-        else:
-            unharmed = not result["fell"] and result["min_clearance_m"] > 0 and standing
-        precise = all(p["position_error_m"] <= 0.20 for p in result["points"] if p["ok"])
-        result["passed"] = unharmed and precise and bool(arrivals) and arrivals[-1].reason in args.expect
+        result["passed"] = expected_failure(result, arrivals, route, args.expect, standing)
     walked = float(np.hypot(np.diff(truth["x"]), np.diff(truth["y"])).sum())
     draw_track(REPO / "maps/floor1.yaml", truth, REPO / f"results/{args.name}_track.png")
     extra = {"seed": args.seed, "realtime_factor": float(truth["realtime_factor"]), "walked_m": walked}
-    return write_result(args.name, result.pop("passed"), result | extra | {"boxes": len(truth["boxes"])})
+    return write_result(args.name, result.pop("passed"), result | extra)
 
 
 def lose_navigation(args) -> int:
@@ -241,14 +243,16 @@ def lose_navigation(args) -> int:
         session.wait_for_line("patrol", "patrol: home", 120)
         time.sleep(15)
         session.kill("nav")
-        time.sleep(8)
+        session.wait("patrol", 120)  # go_to must notice, too
         session.stop("sim")
+    told = json.loads((REPO / f"results/{args.name}_arrivals.json").read_text())[-1]["reason"]
     truth = load_truth(REPO / f"results/{args.name}_truth.npz")
     delay, faults = stop_delay(truth), motion_faults(truth, FLOOR1)
     walking = float(np.linalg.norm(truth["wanted"][truth["t"] <= truth["command_times"][-1]][-1]))
     stopped = None not in delay.values() and delay["standing_after_s"] <= 1.2
-    passed = stopped and walking > 0.1 and not faults["fell"] and faults["min_clearance_m"] > 0
-    return write_result(args.name, passed, delay | faults | {"speed_when_killed": walking})
+    told_so = told == "navigation_down"
+    passed = told_so and stopped and walking > 0.1 and not faults["fell"] and faults["min_clearance_m"] > 0
+    return write_result(args.name, passed, delay | faults | {"speed_when_killed": walking, "reason": told})
 
 
 def discard_results(name: str, root: Path) -> None:

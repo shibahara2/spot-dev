@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from spotdemo.building import FLOOR1, PATROL, POINTS
-from spotdemo.nav_eval import Arrival, evaluate_patrol, motion_faults
+from spotdemo.nav_eval import Arrival, evaluate_patrol, expected_failure, motion_faults
 
 
 def truth_through(points, extra=()):
@@ -64,3 +64,38 @@ def test_box_counts_only_after_it_appears():
     assert motion_faults(truth, FLOOR1)["min_clearance_m"] > 0
     truth["boxes"][0, 0] = 15.0
     assert motion_faults(truth, FLOOR1)["min_clearance_m"] <= 0
+
+
+def test_a_detour_without_the_box_does_not_count():
+    assert not evaluate_patrol(*good(), FLOOR1, boxes_wanted=1)["passed"]
+
+
+def blocked(points, reason="unreachable"):
+    truth = truth_through([POINTS[n] for n in points])
+    arrivals = [Arrival(n, True, None, 10.0 * i + 9.0) for i, n in enumerate(points)]
+    arrivals[-1] = Arrival(points[-1], False, reason, 10.0 * len(points) - 1)
+    return truth, arrivals
+
+
+def judge(truth, arrivals, expect=("unreachable",), standing=True, boxes_wanted=0):
+    route = ["home", "transformer_1", "elevator"]
+    result = evaluate_patrol(truth, arrivals, FLOOR1, route=route, boxes_wanted=boxes_wanted)
+    return expected_failure(result, arrivals, route, expect, standing)
+
+
+def test_the_expected_failure_passes_only_at_the_last_point():
+    assert judge(*blocked(["home", "transformer_1", "elevator"]))
+    assert not judge(*blocked(["home", "transformer_1"]))
+
+
+def test_the_expected_failure_needs_the_right_reason_the_boxes_and_a_standing_robot():
+    run = blocked(["home", "transformer_1", "elevator"])
+    assert not judge(*run, expect=("fell",))
+    assert not judge(*run, boxes_wanted=2)
+    assert not judge(*run, standing=False)
+
+
+def test_the_points_before_the_expected_failure_must_be_reached_for_real():
+    truth, arrivals = blocked(["home", "transformer_1", "elevator"])
+    truth["x"][100:200] += 0.3
+    assert not judge(truth, arrivals)
