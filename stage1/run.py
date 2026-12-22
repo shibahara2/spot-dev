@@ -1,0 +1,189 @@
+"""Start the simulator and the ROS containers together, judge the outcome, and stop everything again.
+
+  python stage1/run.py map --seed 1          make the map of floor 1
+  python stage1/run.py io                    check /scan and the /cmd_vel watchdog
+"""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+START_TIMEOUT_S = 120.0  # Isaac Sim once hung while starting
+
+
+class SessionError(RuntimeError):
+    pass
+
+
+class Session:
+    """Runs programs side by side; leaving the with block stops every one of them, and nothing else."""
+
+    def __init__(self, name: str, domain: int, log_root: Path = REPO / "results/logs") -> None:
+        self.name, self.domain = name, domain
+        self.logs = Path(log_root) / name
+        self.logs.mkdir(parents=True, exist_ok=True)
+        self._running: dict[str, subprocess.Popen] = {}
+        self._containers: dict[str, str] = {}
+
+    def __enter__(self) -> "Session":
+        return self
+
+    def __exit__(self, *_) -> None:
+        for role in reversed(list(self._running)):
+            self.stop(role)
+
+    def start(self, role: str, argv: list[str], env: dict | None = None) -> subprocess.Popen:
+        with open(self.logs / f"{role}.log", "wb") as log:
+            process = subprocess.Popen(
+                argv,
+                cwd=REPO,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=os.environ | {"ROS_DOMAIN_ID": str(self.domain), "PYTHONUNBUFFERED": "1"} | (env or {}),
+                start_new_session=True,  # so that its children can be stopped with it
+            )
+        self._running[role] = process
+        return process
+
+    def start_ros(self, role: str, argv: list[str], gui: bool = False) -> subprocess.Popen:
+        self._containers[role] = f"spotdemo-{self.domain}-{role}"
+        env = {"ROS_CONTAINER": self._containers[role]} | ({"ROS_GUI": "1"} if gui else {})
+        return self.start(role, ["scripts/ros.sh", *argv], env)
+
+    def stop(self, role: str, patience_s: float = 20.0) -> None:
+        process = self._running.pop(role)
+        container = self._containers.pop(role, None)
+        if container and process.poll() is None:
+            subprocess.run(["docker", "stop", "-t", "5", container], capture_output=True, check=False)
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, number)
+            except ProcessLookupError:
+                break
+            try:
+                process.wait(patience_s)
+            except subprocess.TimeoutExpired:
+                continue
+            if number == signal.SIGTERM:
+                time.sleep(0.1)  # then make sure that no child outlives it
+        process.wait()
+
+    def log(self, role: str) -> str:
+        return (self.logs / f"{role}.log").read_text(errors="replace")
+
+    def check(self) -> None:
+        for role, process in self._running.items():
+            if process.poll() not in (None, 0):
+                raise SessionError(f"{role} ended with exit code {process.returncode}; see {self.logs / role}.log")
+
+    def _until(self, done, problem: str, timeout: float) -> None:
+        end = time.monotonic() + timeout
+        while not done():
+            self.check()
+            if time.monotonic() > end:
+                raise SessionError(f"{problem} within {timeout:.0f} s; see {self.logs}")
+            time.sleep(0.1)
+
+    def wait(self, role: str, timeout: float) -> int:
+        """Wait for a program to end and return its exit code. Raises when any program fails."""
+        process = self._running[role]
+        self._until(lambda: process.poll() is not None, f"{role} did not end", timeout)
+        self.check()
+        return process.returncode
+
+    def wait_for_line(self, role: str, text: str, timeout: float) -> None:
+        self._until(lambda: text in self.log(role), f"{role} did not print {text!r}", timeout)
+
+
+def start_simulator(session: Session, *arguments: str, gui: bool = False) -> None:
+    command = f'source scripts/env.sh && exec uv run --no-sync python stage1/sim.py {"" if gui else "--headless"} "$@"'
+    session.start("sim", ["bash", "-c", command, "sim", "--name", session.name, *arguments])
+    session.wait_for_line("sim", "sim: ready", START_TIMEOUT_S)
+
+
+def stop_delay(truth: dict) -> dict:
+    """How soon after the last command the robot was told to slow down, and to stand."""
+    last, t, speed = truth["command_times"][-1], truth["t"], np.linalg.norm(truth["wanted"], axis=1)
+    after = t > last
+    slower = t[after & (speed < speed[t <= last][-1] - 1e-6)]
+    still = t[after & (speed == 0)]
+    return {
+        "slowing_after_s": float(slower[0] - last) if len(slower) else None,
+        "standing_after_s": float(still[0] - last) if len(still) else None,
+    }
+
+
+def check_io(args) -> int:
+    from spotdemo.nav_eval import load_truth
+    from spotdemo.result import write_result
+
+    with Session(args.name, args.domain) as session:
+        session.start_ros("scan", ["python3", "nav/scan_node.py"])
+        start_simulator(session, "--seed", str(args.seed), gui=args.gui)
+        session.start_ros("check", ["python3", "stage1/check_io.py"])
+        session.wait("check", 120)
+        time.sleep(6)
+        session.stop("sim")
+    delay = stop_delay(load_truth(REPO / f"results/{args.name}_truth.npz"))
+    passed = None not in delay.values() and delay["slowing_after_s"] <= 0.5 and delay["standing_after_s"] <= 1.2
+    return write_result(args.name, passed, delay)
+
+
+def make_map(args) -> int:
+    from spotdemo.building import FLOOR1, POINTS
+    from spotdemo.map_eval import evaluate_map, fit_pose, load_map, occupied_points
+    from spotdemo.nav_eval import load_truth, motion_faults
+    from spotdemo.result import write_result
+
+    with Session(args.name, args.domain) as session:
+        session.start_ros("slam", ["ros2", "launch", "nav/slam.launch.py"])
+        start_simulator(session, "--seed", str(args.seed), "--drive-map", gui=args.gui)
+        session.wait_for_line("sim", "sim: route finished", 900)
+        time.sleep(5)  # the map is redrawn every 2 s
+        target = f"/workspace/results/{args.name}_map"
+        saver = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", target, "--ros-args", "-p", "use_sim_time:=true"]
+        session.start_ros("saver", saver)
+        session.wait("saver", 60)
+        session.stop("sim")
+    truth = load_truth(REPO / f"results/{args.name}_truth.npz")
+    drawn = load_map(REPO / f"results/{args.name}_map.yaml")
+    # Lay the map over the floor plan once, as one would on site; the points of the patrol come from the plan.
+    start = fit_pose(occupied_points(*drawn), FLOOR1, POINTS["home"])
+    (REPO / f"results/{args.name}_map_origin.json").write_text(json.dumps(asdict(start)) + "\n")
+    result = evaluate_map(*drawn, FLOOR1, start)
+    faults = motion_faults(truth, FLOOR1)
+    passed = result.pop("passed") and not faults["fell"] and faults["min_clearance_m"] > 0
+    return write_result(args.name, passed, result | faults | {"seed": args.seed})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("mode", choices=["map", "io"])
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--domain", type=int, default=42)
+    parser.add_argument("--gui", action="store_true")
+    parser.add_argument("--name", default=None)
+    args = parser.parse_args()
+    args.name = args.name or args.mode
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that a terminated run still cleans up
+    try:
+        return {"map": make_map, "io": check_io}[args.mode](args)
+    except SessionError as error:
+        print(f"[{args.name}] FAIL {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

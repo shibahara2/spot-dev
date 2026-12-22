@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from spotdemo.building import FOOTPRINT
+from spotdemo.building import FOOTPRINT, Pose2D
 
 SELF_MARGIN_M = 0.05
 
@@ -26,4 +26,19 @@ def cloud_to_scan(
     # Bin i is centred on -pi + i * (2 pi / bins).
     index = np.round((np.arctan2(p[near, 1], p[near, 0]) + np.pi) * bins / (2 * np.pi)).astype(int) % bins
     np.minimum.at(scan, index, distance[near])
+    return scan
+
+
+def ideal_scan(pose: Pose2D, boxes, bins: int = 720) -> np.ndarray:
+    """What cloud_to_scan would return at this pose if the lidar were perfect."""
+    angle = pose.yaw - np.pi + np.arange(bins) * 2 * np.pi / bins
+    way = np.c_[np.cos(angle), np.sin(angle)]
+    way[np.abs(way) < 1e-9] = 1e-9
+    scan = np.full(bins, np.inf)
+    for b in boxes:
+        centre, half = np.array(b.centre[:2]) - (pose.x, pose.y), np.array(b.size[:2]) / 2
+        low, high = (centre - half) / way, (centre + half) / way
+        enter, leave = np.minimum(low, high).max(1), np.maximum(low, high).min(1)
+        hit = (enter < leave) & (enter > 0)
+        scan[hit] = np.minimum(scan[hit], enter[hit])
     return scan

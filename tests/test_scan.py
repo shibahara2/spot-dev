@@ -56,3 +56,13 @@ def test_empty_cloud():
 def test_invalid_points_are_ignored():
     scan = cloud_to_scan(np.array([[np.nan, 0, 0], [np.inf, 0, 0]]), pose())
     assert np.isinf(scan).all()
+
+
+def test_ideal_scan_of_a_room():
+    from spotdemo.building import FLOOR1, POINTS
+    from spotdemo.scan import ideal_scan
+
+    scan = ideal_scan(POINTS["home"], FLOOR1, BINS)  # at (1.5, 2.0) looking east
+    assert scan[0] == pytest.approx(1.5, abs=0.01)  # west wall behind
+    assert scan[BINS // 4] == pytest.approx(2.0, abs=0.01)  # south wall to the right
+    assert ahead(scan) == pytest.approx(14.5, abs=0.01)  # through the opening to the east wall

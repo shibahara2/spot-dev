@@ -17,7 +17,7 @@ from spotdemo.pose import to_quat, to_rpy
 from spotdemo.sim.drive import Drive
 from spotdemo.sim.sensors import LIDAR_POSITION
 
-COMMAND_TIMEOUT_S = 0.5
+COMMAND_TIMEOUT_S = 0.4  # with the time to react, slowing starts within 0.5 s
 TILT_NOISE = 0.005  # rad; stands in for the robot's own attitude and height estimate
 HEIGHT_NOISE = 0.005  # m
 
