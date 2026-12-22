@@ -250,6 +250,22 @@ def lose_navigation(args) -> int:
     return write_result(args.name, passed, delay | faults | {"speed_when_killed": walking})
 
 
+def discard_results(name: str, root: Path) -> None:
+    """A run that breaks must not leave the outcome of an earlier one behind."""
+    for ending in (".json", "_truth.npz", "_arrivals.json", "_track.png", "_map.pgm", "_map.yaml", "_map_origin.json"):
+        (root / f"{name}{ending}").unlink(missing_ok=True)
+
+
+def run_mode(mode, args, root: Path = REPO / "results") -> int:
+    from spotdemo.result import write_result
+
+    discard_results(args.name, root)
+    try:
+        return mode(args)
+    except SessionError as error:
+        return write_result(args.name, False, {"error": str(error)}, root)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=["map", "io", "patrol", "silence"])
@@ -266,11 +282,7 @@ def main() -> int:
     args = parser.parse_args()
     args.name = args.name or args.mode
     exit_cleanly_when_terminated()
-    try:
-        return {"map": make_map, "io": check_io, "patrol": patrol, "silence": lose_navigation}[args.mode](args)
-    except SessionError as error:
-        print(f"[{args.name}] FAIL {error}", file=sys.stderr)
-        return 1
+    return run_mode({"map": make_map, "io": check_io, "patrol": patrol, "silence": lose_navigation}[args.mode], args)
 
 
 if __name__ == "__main__":

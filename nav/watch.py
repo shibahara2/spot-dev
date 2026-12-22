@@ -22,7 +22,7 @@ class Watch:
         return "timeout" if now > self._end else None
 
 
-GOOD_M = 0.10
+GOOD_M = 0.13  # beyond Nav2's own 0.10, or it would stop again at once; one approach ends about 0.08 away
 REQUIRED_M = 0.20  # requirement R3
 MAX_ATTEMPTS = 4
 

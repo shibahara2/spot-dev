@@ -1,3 +1,5 @@
+import argparse
+import json
 import os
 import subprocess
 import sys
@@ -5,7 +7,7 @@ import time
 
 import pytest
 
-from stage1.run import REPO, Session, SessionError
+from stage1.run import REPO, Session, SessionError, discard_results, run_mode
 
 
 def alive(pid):
@@ -76,3 +78,20 @@ with Session("t", 99, Path({str(tmp_path)!r})) as s:
     runner.terminate()
     runner.wait(30)
     assert not alive(pid)
+
+
+def test_a_run_that_breaks_leaves_a_failure_not_the_result_of_an_earlier_run(tmp_path):
+    for name in ("a.json", "a_truth.npz", "a_arrivals.json", "a_map.pgm", "ab.json", "a_try.json"):
+        (tmp_path / name).write_text("old")
+    discard_results("a", tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a_try.json", "ab.json"]
+
+
+def test_a_broken_run_is_recorded_as_failed(tmp_path):
+    (tmp_path / "a.json").write_text('{"passed": true}')
+
+    def broken(args):
+        raise SessionError("sim ended with exit code 139")
+
+    assert run_mode(broken, argparse.Namespace(name="a"), tmp_path) == 1
+    assert json.loads((tmp_path / "a.json").read_text())["passed"] is False

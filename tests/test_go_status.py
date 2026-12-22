@@ -24,6 +24,7 @@ def test_localization_must_be_bad_for_five_seconds():
 
 def test_after_stopping_the_position_is_checked_again():
     assert after_stop(0.05, attempt=1) == "arrived"
+    assert after_stop(0.11, attempt=1) == "arrived"  # another try would hardly end nearer than this
     assert after_stop(0.16, attempt=1) == "again"
     assert after_stop(0.16, attempt=MAX_ATTEMPTS) == "arrived"  # within the 20 cm that are required
     assert after_stop(0.25, attempt=MAX_ATTEMPTS) == "off_target"
