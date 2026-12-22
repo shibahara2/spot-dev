@@ -23,23 +23,13 @@ import numpy as np
 
 from spotdemo.arm_kin import STOW
 from spotdemo.gait_eval import evaluate_walk
+from spotdemo.pose import to_rpy
 from spotdemo.result import write_result
 from spotdemo.sim.rig import SpotRig
 from spotdemo.sim.shot import Observer
 from spotdemo.sim.world import FRAME_DT, World
 
 PHASES = [(2, 0.0, 0.0), (8, args.speed, 0.0), (4, 0.0, 0.5), (4, args.speed, 0.0), (10, 0.0, 0.0)]
-
-
-def to_rpy(quat) -> np.ndarray:
-    w, x, y, z = quat
-    return np.array(
-        [
-            np.arctan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
-            np.arcsin(np.clip(2 * (w * y - z * x), -1, 1)),
-            np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
-        ]
-    )
 
 
 def main() -> int:

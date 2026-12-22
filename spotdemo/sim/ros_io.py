@@ -1,0 +1,105 @@
+"""The simulated robot's ROS 2 interface: odometry, transforms, velocity commands, events.
+
+Import only after SimulationApp has started and attach_sensors() has enabled the ROS bridge.
+"""
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import TransformStamped, Twist
+from isaacsim.core.simulation_manager import SimulationManager
+from nav_msgs.msg import Odometry as OdometryMsg
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.time import Time
+from std_msgs.msg import Bool, String
+from tf2_msgs.msg import TFMessage
+
+from spotdemo.pose import to_quat, to_rpy
+from spotdemo.sim.drive import Drive
+from spotdemo.sim.sensors import LIDAR_POSITION
+
+COMMAND_TIMEOUT_S = 0.5
+TILT_NOISE = 0.005  # rad; stands in for the robot's own attitude and height estimate
+HEIGHT_NOISE = 0.005  # m
+
+
+def _transform(stamp, parent: str, child: str, xyz, xyzw) -> TransformStamped:
+    t = TransformStamped()
+    t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, parent, child
+    v, q = t.transform.translation, t.transform.rotation
+    v.x, v.y, v.z = map(float, xyz)
+    q.x, q.y, q.z, q.w = map(float, xyzw)
+    return t
+
+
+class RosIO:
+    def __init__(self, rig, seed: int) -> None:
+        self._rig = rig
+        self.drive = Drive(rig, seed)
+        self._rng = np.random.default_rng(seed + 1000)
+        self._last_command: float | None = None
+        self._events: list[str] = []
+        self.command_times: list[float] = []
+        if not rclpy.ok():
+            rclpy.init()
+        self._node = rclpy.create_node("spot_sim")
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._odom = self._node.create_publisher(OdometryMsg, "odom", 10)
+        self._tf = self._node.create_publisher(TFMessage, "tf", 100)
+        self._tf_static = self._node.create_publisher(TFMessage, "tf_static", latched)
+        self._fallen = self._node.create_publisher(Bool, "robot/fallen", latched)
+        self._node.create_subscription(Twist, "cmd_vel", self._on_command, 1)
+        self._node.create_subscription(String, "demo/event", lambda m: self._events.append(m.data), 10)
+        self._told: bool | None = None
+        fixed = _transform(self._stamp(), "base_link", "lidar", LIDAR_POSITION, (0, 0, 0, 1))
+        self._tf_static.publish(TFMessage(transforms=[fixed]))
+
+    @staticmethod
+    def now() -> float:
+        return float(SimulationManager.get_simulation_time())
+
+    def _stamp(self):
+        return Time(nanoseconds=round(self.now() * 1e9)).to_msg()
+
+    def _on_command(self, message: Twist) -> None:
+        self._last_command = self.now()
+        self.command_times.append(self._last_command)
+        self.drive.request(message.linear.x, message.linear.y, message.angular.z)
+
+    def events(self) -> list[str]:
+        """Events from the patrol since the last call, such as "leaving:transformer_1"."""
+        events, self._events = self._events, []
+        return events
+
+    def step(self, dt: float) -> None:
+        """Call once per frame."""
+        for _ in range(5):
+            rclpy.spin_once(self._node, timeout_sec=0)
+        if self._last_command is not None and self.now() - self._last_command > COMMAND_TIMEOUT_S:
+            self.drive.request(0.0, 0.0, 0.0)  # whoever steered has gone silent
+            self._last_command = None
+        self.drive.step(dt)
+
+        stamp, odom = self._stamp(), self.drive.odom
+        heading = to_quat(0, 0, odom.yaw)
+        pos, quat = self._rig.base_pose()
+        roll, pitch, _ = to_rpy(quat)
+        roll, pitch = np.array([roll, pitch]) + self._rng.normal(0, TILT_NOISE, 2)
+        height = pos[2] + self._rng.normal(0, HEIGHT_NOISE)
+        self._tf.publish(
+            TFMessage(
+                transforms=[
+                    _transform(stamp, "odom", "base_footprint", (odom.x, odom.y, 0), heading),
+                    _transform(stamp, "base_footprint", "base_link", (0, 0, height), to_quat(roll, pitch, 0)),
+                ]
+            )
+        )
+        message = OdometryMsg()
+        message.header.stamp, message.header.frame_id, message.child_frame_id = stamp, "odom", "base_footprint"
+        p, q, v = message.pose.pose.position, message.pose.pose.orientation, message.twist.twist
+        p.x, p.y = odom.x, odom.y
+        q.x, q.y, q.z, q.w = heading
+        v.linear.x, v.linear.y, v.angular.z = map(float, self.drive.wanted)  # the raw differences are too noisy
+        self._odom.publish(message)
+        if self.drive.fallen != self._told:
+            self._told = self.drive.fallen
+            self._fallen.publish(Bool(data=self._told))

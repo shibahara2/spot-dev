@@ -12,7 +12,7 @@ export OMNI_KIT_ACCEPT_EULA=YES   # the user accepted the NVIDIA Omniverse licen
 export LD_PRELOAD=/lib/aarch64-linux-gnu/libgomp.so.1
 export ROS_DISTRO=jazzy
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export ROS_DOMAIN_ID=42
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
 export FASTRTPS_DEFAULT_PROFILES_FILE="$_repo/config/fastdds.xml"
 case ":${LD_LIBRARY_PATH:-}:" in
   *":$_ros_lib:"*) ;;

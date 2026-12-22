@@ -27,8 +27,11 @@ def _hand_camera(path: str) -> None:
     camera.GetPrim().CreateAttribute("omni:sensor:tickRate", Sdf.ValueTypeNames.Float).Set(SENSOR_HZ)
 
 
-def attach_sensors(rig) -> list:
-    """Publish /clock, /points, /hand/rgb, /hand/depth and /hand/camera_info. Keep the returned objects alive."""
+def attach_sensors(rig, camera: bool = True) -> list:
+    """Publish /clock and /points, and with the camera /hand/rgb, /hand/depth and /hand/camera_info.
+
+    Keep the returned objects alive.
+    """
     app_utils.enable_extension("isaacsim.ros2.bridge")
     app_utils.update_app(steps=2)
 
@@ -43,24 +46,37 @@ def attach_sensors(rig) -> list:
     sensor = LidarSensor(lidar, annotators=[])
     sensor.attach_writer("RtxLidarROS2PublishPointCloud", topicName="points", frameId="lidar")
 
+    keys = og.Controller.Keys
+    og.Controller.edit(
+        {"graph_path": "/World/ClockGraph", "evaluator_name": "execution"},
+        {
+            keys.CREATE_NODES: [
+                ("Tick", "omni.graph.action.OnPlaybackTick"),
+                ("SimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
+                ("Clock", "isaacsim.ros2.bridge.ROS2PublishClock"),
+            ],
+            keys.CONNECT: [
+                ("Tick.outputs:tick", "Clock.inputs:execIn"),
+                ("SimTime.outputs:simulationTime", "Clock.inputs:timeStamp"),
+            ],
+        },
+    )
+    if not camera:
+        return [lidar, sensor]
+
     camera_path = f"{rig.wrist_link_path}/hand_camera"
     _hand_camera(camera_path)
-    keys = og.Controller.Keys
     images = {"Rgb": ("rgb", "hand/rgb"), "Depth": ("depth", "hand/depth")}
     og.Controller.edit(
         {"graph_path": "/World/SensorGraph", "evaluator_name": "execution"},
         {
             keys.CREATE_NODES: [
                 ("Tick", "omni.graph.action.OnPlaybackTick"),
-                ("SimTime", "isaacsim.core.nodes.IsaacReadSimulationTime"),
-                ("Clock", "isaacsim.ros2.bridge.ROS2PublishClock"),
                 ("Render", "isaacsim.core.nodes.IsaacCreateRenderProduct"),
                 ("Info", "isaacsim.ros2.bridge.ROS2CameraInfoHelper"),
                 *((name, "isaacsim.ros2.bridge.ROS2CameraHelper") for name in images),
             ],
             keys.CONNECT: [
-                ("Tick.outputs:tick", "Clock.inputs:execIn"),
-                ("SimTime.outputs:simulationTime", "Clock.inputs:timeStamp"),
                 ("Tick.outputs:tick", "Render.inputs:execIn"),
                 *((f"Render.outputs:{o}", f"{n}.inputs:{i}") for n in ("Info", *images)
                   for o, i in (("execOut", "execIn"), ("renderProductPath", "renderProductPath"))),

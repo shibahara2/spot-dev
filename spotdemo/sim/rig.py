@@ -4,6 +4,7 @@ Import only after SimulationApp has started.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -20,9 +21,29 @@ LEG_JOINTS = tuple(f"{leg}_{joint}" for joint in ("hx", "hy", "kn") for leg in (
 LEGS = ("fl", "fr", "hl", "hr")
 ARM_STIFFNESS = 400.0
 ARM_DAMPING = 40.0
+# The policy was trained on a 31.6 kg robot; the arm makes it 39.1 kg. Leg gains in the same proportion restore the
+# trained motion: with the original ones the body sags and lurches sideways in left turns. Torque limits stay as they are.
+LEG_GAIN_SCALE = 39.07 / 31.60
 STANCE_STIFFNESS = 500.0
 STANCE_DAMPING = 20.0
 MAX_ACCELERATION = np.array([0.5, 0.5, 1.0])  # m/s^2, m/s^2, rad/s^2
+
+
+def _scale_leg_gains(config) -> None:
+    """Scale the gains of the leg motor models that the runner builds from its policy configuration."""
+    original = config.actuator_model_specs
+
+    def scaled(joint_names):
+        return [
+            replace(
+                spec,
+                stiffness=tuple(k * LEG_GAIN_SCALE for k in spec.stiffness),
+                damping=tuple(d * LEG_GAIN_SCALE for d in spec.damping),
+            )
+            for spec in original(joint_names)
+        ]
+
+    object.__setattr__(config, "actuator_model_specs", scaled)  # the official runner has no setting for it
 
 
 def _use_trained_leg_shapes(stage, prim_path: str) -> None:
@@ -119,6 +140,7 @@ class SpotRig:
             self._runner = RobotPolicyRunner(
                 self._spec, prim_path=self._prim_path, articulation=Articulation(self.base_link_path)
             )
+            _scale_leg_gains(self._runner.env_config)
 
     def _start(self) -> None:
         self._runner.restart_from_default_state(self._command.astype(np.float32))
