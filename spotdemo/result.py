@@ -16,7 +16,7 @@ def write_result(name: str, passed: bool, metrics: dict, root: Path = Path("resu
     """Write results/<name>.json and return the process exit code."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    text = json.dumps({"passed": bool(passed), "metrics": metrics}, default=_plain, indent=2)
+    text = json.dumps({"passed": bool(passed), "metrics": metrics}, default=_plain, indent=2, ensure_ascii=False)
     (root / f"{name}.json").write_text(text + "\n")
     print(f"[{name}] {'PASS' if passed else 'FAIL'} {text}", flush=True)
     return 0 if passed else 1

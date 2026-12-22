@@ -13,7 +13,7 @@ from isaacsim import SimulationApp
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--headless", action="store_true")
-parser.add_argument("--seconds", type=float, default=24.0, help="simulated seconds to run")
+parser.add_argument("--seconds", type=float, default=26.0, help="simulated seconds to run")
 args = parser.parse_args()
 app = SimulationApp({"headless": args.headless})  # "enable_motion_bvh" hangs at startup on GB10
 
@@ -21,13 +21,14 @@ import numpy as np
 import omni.usd
 from pxr import Gf, UsdGeom, UsdPhysics
 
+from spotdemo.arm_kin import STOW
 from spotdemo.result import write_result
 from spotdemo.sim.rig import SpotRig
 from spotdemo.sim.sensors import attach_sensors
 from spotdemo.sim.world import World
 
 LOOK_AHEAD = np.array([0.0, -1.6, 1.8, 0.0, -0.2, 0.0])
-STAND_S = 6.0
+STAND_S = 16.0  # arm out and feet planted until then; the ROS check records 10 s
 
 
 # centre, size, colour: a room with a few things in it
@@ -60,16 +61,25 @@ def main() -> int:
     world.add_rig(rig)
     keep = attach_sensors(rig)  # noqa: F841 - the publishers stop when these are collected
     world.play()
-    world.frame()
-    rig.set_arm(LOOK_AHEAD)
+    for _ in range(50):
+        world.frame()
+    rig.plant()
+    for i in range(1, 101):
+        rig.set_arm(STOW + (LOOK_AHEAD - STOW) * i / 100)
+        world.frame()
     print("sensors: publishing", flush=True)
-    start = time.monotonic()
-    lowest = np.inf
+    start, begun = time.monotonic(), world.time
+    lowest, walking = np.inf, False
     while world.time < args.seconds:
-        rig.set_command(0.3 if world.time > STAND_S else 0.0, 0.0, 0.0)
+        if world.time > STAND_S:  # put the arm away over 2 s, then walk
+            rig.set_arm(LOOK_AHEAD + (STOW - LOOK_AHEAD) * min(1.0, (world.time - STAND_S) / 2.0))
+        if world.time > STAND_S + 3.0 and not walking:
+            walking = True
+            rig.unplant()
+            rig.set_command(0.3, 0.0, 0.0)
         world.frame()
         lowest = min(lowest, rig.base_pose()[0][2])
-    factor = world.time / (time.monotonic() - start)
+    factor = (world.time - begun) / (time.monotonic() - start)
     return write_result("sensors_sim", lowest > 0.30, {"realtime_factor": factor, "min_height_m": lowest})
 
 
