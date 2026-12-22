@@ -3,6 +3,9 @@
 Import only after SimulationApp has started.
 """
 
+import json
+from pathlib import Path
+
 import numpy as np
 import omni.usd
 from isaacsim.core.experimental.prims import Articulation
@@ -17,6 +20,8 @@ LEG_JOINTS = tuple(f"{leg}_{joint}" for joint in ("hx", "hy", "kn") for leg in (
 LEGS = ("fl", "fr", "hl", "hr")
 ARM_STIFFNESS = 400.0
 ARM_DAMPING = 40.0
+STANCE_STIFFNESS = 500.0
+STANCE_DAMPING = 20.0
 MAX_ACCELERATION = np.array([0.5, 0.5, 1.0])  # m/s^2, m/s^2, rad/s^2
 
 
@@ -51,6 +56,19 @@ def _use_trained_leg_shapes(stage, prim_path: str) -> None:
         add(foot, (0.0, 0.0, -0.3365))
 
 
+FINGERTIP_RADIUS = 0.01
+
+
+def _add_fingertip_shape(stage, wrist_path: str) -> None:
+    """The arm model ships without any collision shapes. Give the closed fingertip one, so it can press things."""
+    tip = json.loads((Path(__file__).resolve().parents[1] / "arm_chain.json").read_text())["tip"]
+    ball = UsdGeom.Sphere.Define(stage, f"{wrist_path}/fingertip")
+    ball.GetRadiusAttr().Set(FINGERTIP_RADIUS)
+    ball.AddTranslateOp().Set(Gf.Vec3d(tip[0] - FINGERTIP_RADIUS, tip[1], tip[2]))
+    UsdGeom.Imageable(ball).MakeInvisible()
+    UsdPhysics.CollisionAPI.Apply(ball.GetPrim())
+
+
 class SpotRig:
     def __init__(self, prim_path: str = "/World/Spot", with_arm: bool = True, position=None) -> None:
         self.with_arm = with_arm
@@ -66,7 +84,9 @@ class SpotRig:
         self._wanted_command = np.zeros(3)
         self._arm_target = STOW.copy()
         self._started = False
+        self._planted = False
         self._arm_dofs: list[int] = []
+        self._leg_dofs: list[int] = []
 
     @property
     def physics_dt(self) -> float:
@@ -95,6 +115,7 @@ class SpotRig:
                 if attribute.GetName().startswith("physxArticulation:") and attribute.HasAuthoredValue():
                     new.CreateAttribute(attribute.GetName(), attribute.GetTypeName()).Set(attribute.Get())
             _use_trained_leg_shapes(stage, self._prim_path)
+            _add_fingertip_shape(stage, self.wrist_link_path)
             self._runner = RobotPolicyRunner(
                 self._spec, prim_path=self._prim_path, articulation=Articulation(self.base_link_path)
             )
@@ -109,6 +130,7 @@ class SpotRig:
         missing = [n for n in wanted if n not in names]
         if missing:
             raise RuntimeError(f"robot at {self._prim_path} lacks joints {missing}; it has {names}")
+        self._leg_dofs = [names.index(n) for n in LEG_JOINTS]
         if self.with_arm:
             self._arm_dofs = [names.index(n) for n in (*ARM_JOINTS, GRIPPER_JOINT)]
             robot = self._runner.articulation
@@ -127,8 +149,32 @@ class SpotRig:
         if not self._started:
             self._start()
             return
+        if self._planted:
+            return
         self._command = ramp(self._command, self._wanted_command, MAX_ACCELERATION, dt)
         self._runner.step(dt, self._command.astype(np.float32))
+
+    def plant(self) -> None:
+        """Keep all four feet down for arm work, as a real Spot does: the leg motors hold their present angles.
+
+        The walking policy was trained without an arm and steps aside when the arm reaches out. The motors keep
+        their normal torque limits. Call it while standing still, and unplant() before walking.
+        """
+        robot = self._runner.articulation
+        held = robot.get_dof_positions(dof_indices=self._leg_dofs)
+        self._runner._actuators.disable_auto_step_pre_physics()  # the official runner has no public pause
+        robot.set_dof_efforts(np.zeros((1, len(LEG_JOINTS)), dtype=np.float32), dof_indices=self._leg_dofs)
+        robot.set_dof_gains(STANCE_STIFFNESS, STANCE_DAMPING, dof_indices=self._leg_dofs)
+        robot.set_dof_position_targets(held, dof_indices=self._leg_dofs)
+        self._command = np.zeros(3)
+        self._wanted_command = np.zeros(3)
+        self._planted = True
+
+    def unplant(self) -> None:
+        """Give the legs back to the walking policy. Carry the arm in STOW first."""
+        self._runner.articulation.set_dof_gains(0.0, 0.0, dof_indices=self._leg_dofs)
+        self._runner.initialize()  # restarts the policy from the robot's present state
+        self._planted = False
 
     def set_command(self, vx: float, vy: float, wz: float) -> None:
         """Ask for a body velocity; the robot is ramped towards it."""

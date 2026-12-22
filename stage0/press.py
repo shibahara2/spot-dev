@@ -17,6 +17,7 @@ from isaacsim import SimulationApp
 parser = argparse.ArgumentParser()
 parser.add_argument("--headless", action="store_true")
 parser.add_argument("--no-button", action="store_true", help="press at thin air; passes if it gives up cleanly")
+parser.add_argument("--offset", type=float, nargs=3, default=(0.0, 0.0, 0.0), help="move the button by x y z metres")
 parser.add_argument("--name", default=None)
 args = parser.parse_args()
 app = SimulationApp({"headless": args.headless})
@@ -34,7 +35,7 @@ from spotdemo.sim.shot import Observer
 from spotdemo.sim.world import FRAME_DT, World
 
 READY = np.array([0.0, -1.6, 1.8, 0.0, -0.2, 0.0])
-BUTTON = np.array([0.90, 0.0, 0.90])  # centre of the button's front face, in the world
+BUTTON = np.array([0.90, 0.0, 0.90]) + args.offset  # centre of the button's front face, in the world
 OUTWARD = np.array([-1.0, 0.0, 0.0])
 TRAVEL_M, LIT_M = 0.010, 0.005
 RADIUS, THICKNESS = 0.02, 0.03
@@ -133,18 +134,21 @@ def main() -> int:
     for _ in range(round(3 / FRAME_DT)):
         frame()
     home = rig.base_pose()[0]
-    sweep(READY, 2.0)
+    rig.plant()
+    sweep(READY, 3.0)
     observer.save(f"results/{name}_ready.png")
 
     press = PressController(BUTTON, OUTWARD)
     target_q, force, last_state = rig.arm_q(), 0.0, ""
+    lead = np.zeros(3)  # the arm sags under its own weight; this slowly takes up the difference
     while press.state not in ("DONE", "FAILED"):
         pos, quat = rig.base_pose()
         rot = rotation(quat)
         tip = pos + rot @ kin.fk(rig.arm_q())[:3, 3]
         goal = press.update(world.time, tip, force)
-        # The robot sways as it stands, so the world target is re-expressed in the base frame every tick.
-        target_q = kin.ik_step(target_q, rot.T @ (goal - pos), rot.T @ -OUTWARD)
+        lead = np.clip(lead + 0.05 * (goal - tip), -0.05, 0.05)
+        # The body gives a little under load, so the world target is re-expressed in the base frame every tick.
+        target_q = kin.ik_step(target_q, rot.T @ (goal + lead - pos), rot.T @ -OUTWARD)
         rig.set_arm(target_q)
         force = frame()
         if press.state != last_state:
@@ -152,22 +156,30 @@ def main() -> int:
             print(f"press: {last_state} t={world.time:.2f} tip={np.round(tip, 3)} force={force:.1f}", flush=True)
             observer.save(f"results/{name}_{last_state.lower()}.png")
         seen["miss"] = min(seen["miss"], float(np.linalg.norm(tip - BUTTON)))
-    sweep(STOW, 2.0)
+    sweep(STOW, 3.0)
     for _ in range(round(1 / FRAME_DT)):
         frame()
+    stowed = bool(np.abs(rig.arm_q() - STOW).max() < 0.10)
+    rig.unplant()  # the press only counts if the robot can walk away afterwards
+    rig.set_command(-0.3, 0.0, 0.0)
+    before = rig.base_pose()[0]
+    for _ in range(round(3 / FRAME_DT)):
+        frame()
+    backed_off = float(before[0] - rig.base_pose()[0][0])
     observer.save(f"results/{name}_end.png")
 
     fell = seen["low"] < 0.30
     lit = bool(button and button.lit)
-    stowed = bool(np.abs(rig.arm_q() - STOW).max() < 0.10)
+    left = 0.4 <= backed_off <= 1.2
     if args.no_button:
-        passed = (press.state, press.reason) == ("FAILED", "not_reached") and stowed and not fell
+        passed = (press.state, press.reason) == ("FAILED", "not_reached") and stowed and left and not fell
     else:
-        passed = press.state == "DONE" and lit and not fell
+        passed = press.state == "DONE" and lit and stowed and left and not fell
     return write_result(
         name,
         passed,
         {
+            "button": BUTTON,
             "state": press.state,
             "reason": press.reason,
             "lit": lit,
@@ -175,7 +187,8 @@ def main() -> int:
             "fell": fell,
             "stowed": stowed,
             "closest_tip_m": seen["miss"],
-            "base_drift_m": float(np.linalg.norm((rig.base_pose()[0] - home)[:2])),
+            "base_drift_m": float(np.linalg.norm((before - home)[:2])),
+            "backed_off_m": backed_off,
         },
     )
 
