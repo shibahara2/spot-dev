@@ -1,0 +1,31 @@
+[project]
+name = "spotdemo"
+version = "0.1.0"
+description = "Substation patrol demo: Spot, ROS 2, and a VLM with tools"
+requires-python = "==3.12.*"
+dependencies = ["numpy"]
+
+[dependency-groups]
+dev = ["pytest"]
+sim = ["isaacsim[all,extscache]==6.3.0.0", "torch==2.11.0", "tinyobjloader==2.0.0rc13"]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'aarch64'"]
+index-strategy = "unsafe-best-match"
+prerelease = "if-necessary-or-explicit"
+
+[[tool.uv.index]]
+url = "https://pypi.nvidia.com"
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

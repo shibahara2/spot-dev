@@ -1,0 +1,74 @@
+"""Kinematics of Spot's arm, in the base link frame. No simulator needed."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+ARM_JOINTS = ("arm0_sh0", "arm0_sh1", "arm0_el0", "arm0_el1", "arm0_wr0", "arm0_wr1")
+GRIPPER_JOINT = "arm0_f1x"
+STOW = np.array([0.0, -3.13, 3.06, 0.0, 0.0, 0.0])
+GRIPPER_CLOSED = 0.0
+
+
+def _rotation(axis: np.ndarray, angle: float) -> np.ndarray:
+    x, y, z = axis
+    k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    m = np.eye(4)
+    m[:3, :3] += np.sin(angle) * k + (1 - np.cos(angle)) * (k @ k)
+    return m
+
+
+class ArmKinematics:
+    def __init__(self, joints: list[dict], tip: list[float]) -> None:
+        if tuple(j["name"] for j in joints) != ARM_JOINTS:
+            raise ValueError(f"expected joints {ARM_JOINTS}, got {[j['name'] for j in joints]}")
+        self._before = [np.array(j["parent_from_joint"], dtype=float) for j in joints]
+        self._after = [np.array(j["joint_from_child"], dtype=float) for j in joints]
+        self._axes = [np.array(j["axis"], dtype=float) for j in joints]
+        self._tip = np.eye(4)
+        self._tip[:3, 3] = tip
+        self.lower = np.array([j["lower"] for j in joints])
+        self.upper = np.array([j["upper"] for j in joints])
+
+    @classmethod
+    def from_json(cls, path) -> "ArmKinematics":
+        data = json.loads(Path(path).read_text())
+        return cls(data["joints"], data["tip"])
+
+    def _walk(self, q) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
+        pose = np.eye(4)
+        origins, axes = [], []
+        for before, after, axis, angle in zip(self._before, self._after, self._axes, q):
+            pose = pose @ before
+            origins.append(pose[:3, 3])
+            axes.append(pose[:3, :3] @ axis)
+            pose = pose @ _rotation(axis, angle) @ after
+        return pose @ self._tip, origins, axes
+
+    def fk(self, q) -> np.ndarray:
+        """Pose of the closed fingertip in the base frame; its +X axis is the pointing direction."""
+        return self._walk(q)[0]
+
+    def jacobian(self, q) -> np.ndarray:
+        """6x6: fingertip linear velocity (rows 0-2) and angular velocity (rows 3-5) per joint."""
+        tip, origins, axes = self._walk(q)
+        columns = [np.r_[np.cross(a, tip[:3, 3] - o), a] for o, a in zip(origins, axes)]
+        return np.array(columns).T
+
+    def ik_step(self, q, target_pos, target_dir, gain=1.0, damping=0.05, max_dq=0.05) -> np.ndarray:
+        """One damped least-squares step towards a tip position and pointing direction (roll is free)."""
+        q = np.asarray(q, dtype=float)
+        tip = self.fk(q)
+        forward = tip[:3, 0]
+        target_dir = np.asarray(target_dir, dtype=float)
+        jac = self.jacobian(q)
+        # Rotation about the pointing axis changes nothing we care about, so it is projected out.
+        across = np.eye(3) - np.outer(forward, forward)
+        a = np.vstack([jac[:3], across @ jac[3:]])
+        error = np.r_[np.asarray(target_pos, dtype=float) - tip[:3, 3], np.cross(forward, target_dir)]
+        dq = gain * a.T @ np.linalg.solve(a @ a.T + damping**2 * np.eye(6), error)
+        largest = np.max(np.abs(dq))
+        if largest > max_dq:
+            dq *= max_dq / largest
+        return np.clip(q + dq, self.lower, self.upper)
