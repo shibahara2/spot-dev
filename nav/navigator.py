@@ -13,6 +13,7 @@ from nav_msgs.msg import Odometry
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Bool
+from std_srvs.srv import Empty
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -22,6 +23,8 @@ from spotdemo.building import POINTS, Pose2D
 from spotdemo.pose import to_map, to_quat
 
 STILL_S = 1.0  # standing this long counts as having stopped
+START_SIGMA_M, START_SIGMA_RAD = 0.4, 0.25  # how rough the pose given to start() may be
+SETTLE_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,8 @@ class Navigator:
         self._nav.set_parameters([Parameter("use_sim_time", value=True)])
         self._fallen, self._spread, self._still_since = False, 0.0, None
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self._initial = self._nav.create_publisher(PoseWithCovarianceStamped, "initialpose", 1)
+        self._settle = self._nav.create_client(Empty, "request_nomotion_update")
         self._nav.create_subscription(Bool, "robot/fallen", self._on_fallen, latched)
         self._nav.create_subscription(PoseWithCovarianceStamped, "amcl_pose", self._on_estimate, latched)
         self._nav.create_subscription(Odometry, "odom", self._on_odom, 10)
@@ -74,8 +79,22 @@ class Navigator:
         """Tell the localization roughly where the robot is (building coordinates), and wait for Nav2."""
         while self.now() == 0:
             rclpy.spin_once(self._nav, timeout_sec=0.1)
-        self._nav.setInitialPose(self._stamped(to_map(believed, self.origin)))
+        pose = self._stamped(to_map(believed, self.origin))
+        self._nav.setInitialPose(pose)
         self._nav.waitUntilNav2Active()
+        # That pose came without an uncertainty, as if it were exact. Say how rough it is, and let the localization
+        # settle on the lidar while the robot still stands; otherwise it would believe an error until it has walked.
+        rough = PoseWithCovarianceStamped(header=pose.header)
+        rough.pose.pose = pose.pose
+        for i, sigma in ((0, START_SIGMA_M), (7, START_SIGMA_M), (35, START_SIGMA_RAD)):
+            rough.pose.covariance[i] = sigma**2
+        self._initial.publish(rough)
+        end = self.now() + SETTLE_S
+        while self.now() < end:
+            self._settle.call_async(Empty.Request())
+            next_scan = self.now() + 0.2
+            while self.now() < next_scan:
+                rclpy.spin_once(self._nav, timeout_sec=0.05)
 
     def _wait_until_still(self, patience_s: float = 10.0) -> None:
         self._still_since, end = None, self.now() + patience_s

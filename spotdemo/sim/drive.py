@@ -8,17 +8,15 @@ from spotdemo.odometry import Odometry, wrap
 from spotdemo.pose import flat, to_rpy
 from spotdemo.ramp import ramp
 from spotdemo.sim.rig import MAX_ACCELERATION
+from spotdemo.stance import Stance
 from spotdemo.sway import Sway
 from spotdemo.velocity_loop import VelocityLoop
-
-
-STILL_AFTER_S = 0.6  # the last steps are over by then
 
 
 class Drive:
     """Holds the requested velocity by feedback from the odometry, which has errors; never from the true pose.
 
-    Asked to stand, Spot plants its feet as soon as it has stopped; the walking policy would go on creeping.
+    Asked to stand, Spot plants its feet once its legs are quiet; the walking policy would go on creeping.
     """
 
     def __init__(self, rig, seed: int) -> None:
@@ -32,7 +30,7 @@ class Drive:
         self.velocity = np.zeros(3)
         self.fallen = False
         self.planted = False
-        self._idle_s = 0.0
+        self._stance = Stance()
 
     def request(self, vx: float, vy: float, wz: float) -> None:
         self._request = np.array([vx, vy, wz], dtype=float)
@@ -50,14 +48,12 @@ class Drive:
         if self.fallen:
             self.wanted = np.zeros(3)
             return
-        if np.any(self._request) and self.planted:
-            self._rig.unplant()
-            self.planted = False
+        moving = bool(np.any(self._request) or np.any(self.wanted))
+        plant = self._stance.update(moving, self._rig.leg_speed(), tilt, dt)
+        if plant != self.planted:
+            self._rig.plant() if plant else self._rig.unplant()
+            self.planted = plant
         self.wanted = ramp(self.wanted, self._request, MAX_ACCELERATION, dt)
-        self._idle_s = 0.0 if np.any(self.wanted) else self._idle_s + dt
-        if self._idle_s >= STILL_AFTER_S and not self.planted:
-            self._rig.plant()
-            self.planted = True
         command = self._loop.update(self.wanted, self.odom, dt)
         self._rig.set_command(*command)
         self._rig.set_sway(self._sway.update(command, dt))

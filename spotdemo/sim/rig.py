@@ -222,6 +222,11 @@ class SpotRig:
         q = self._runner.articulation.get_dof_positions(dof_indices=self._arm_dofs[:-1])
         return q.numpy()[0].astype(float)
 
+    def leg_speed(self) -> float:
+        """Speed of the fastest leg joint, rad/s."""
+        speeds = self._runner.articulation.get_dof_velocities(dof_indices=self._leg_dofs)
+        return float(np.abs(speeds.numpy()).max())
+
     def base_pose(self) -> tuple[np.ndarray, np.ndarray]:
         """World position and wxyz orientation of the base link."""
         pos, quat = self._runner.articulation.get_world_poses()
