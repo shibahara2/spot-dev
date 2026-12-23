@@ -11,7 +11,7 @@ from nav_msgs.msg import Odometry as OdometryMsg
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float32, String
 from tf2_msgs.msg import TFMessage
 
 from spotdemo.arm_guard import ArmGuard
@@ -23,6 +23,7 @@ from spotdemo.sim.sensors import LIDAR_POSITION
 COMMAND_TIMEOUT_S = 0.4  # with the time to react, slowing starts within 0.5 s
 TILT_NOISE = 0.005  # rad; stands in for the robot's own attitude and height estimate
 HEIGHT_NOISE = 0.005  # m
+FORCE_NOISE = 0.2  # N
 
 
 def _transform(stamp, parent: str, child: str, xyz, xyzw) -> TransformStamped:
@@ -35,8 +36,9 @@ def _transform(stamp, parent: str, child: str, xyz, xyzw) -> TransformStamped:
 
 
 class RosIO:
-    def __init__(self, rig, seed: int) -> None:
-        self._rig = rig
+    def __init__(self, rig, seed: int, force=None) -> None:
+        """force, when given, has read(): the newtons at the hand."""
+        self._rig, self._force = rig, force
         self.drive = Drive(rig, seed)
         self.arm = ArmGuard()
         self._rng = np.random.default_rng(seed + 1000)
@@ -55,6 +57,7 @@ class RosIO:
         self._node.create_subscription(String, "demo/event", lambda m: self._events.append(m.data), 10)
         self._joints = self._node.create_publisher(JointState, "joint_states", 10)
         self._node.create_subscription(JointState, "arm/goal", self._on_arm_goal, 1)
+        self._push = self._node.create_publisher(Float32, "hand/force", 10) if force else None
         self._thermal = self._node.create_publisher(Image, "hand/thermal", 1)
         self._told: bool | None = None
         fixed = _transform(self._stamp(), "base_link", "lidar", LIDAR_POSITION, (0, 0, 0, 1))
@@ -104,7 +107,7 @@ class RosIO:
         pos, quat = self._rig.base_pose()
         roll, pitch, _ = to_rpy(quat)
         roll, pitch = np.array([roll, pitch]) + self._rng.normal(0, TILT_NOISE, 2)
-        height = pos[2] + self._rng.normal(0, HEIGHT_NOISE)
+        height = pos[2] - self.drive.ground + self._rng.normal(0, HEIGHT_NOISE)
         self._tf.publish(
             TFMessage(
                 transforms=[
@@ -123,6 +126,8 @@ class RosIO:
         joints = JointState(name=list(ARM_JOINTS), position=angles.tolist())
         joints.header.stamp = stamp
         self._joints.publish(joints)
+        if self._push:
+            self._push.publish(Float32(data=max(0.0, self._force.read() + float(self._rng.normal(0, FORCE_NOISE)))))
         if self.drive.fallen != self._told:
             self._told = self.drive.fallen
             self._fallen.publish(Bool(data=self._told))

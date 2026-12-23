@@ -90,6 +90,25 @@ def _add_fingertip_shape(stage, wrist_path: str) -> None:
     UsdPhysics.CollisionAPI.Apply(ball.GetPrim())
 
 
+def _add_arm_shapes(stage, prim_path: str) -> None:
+    """Forearm and hand can touch the world, but not the robot itself: the carried arm lies on the body."""
+    links = {"arm0_link_el0": ((0.02, 0.0, 0.04), (0.38, 0.0, 0.07), 0.05), "arm0_link_wr1": ((0.02, 0.0, 0.0), (0.16, 0.0, 0.0), 0.045)}
+    others = [f"{prim_path}/base", *(f"{prim_path}/{leg}_{part}" for leg in LEGS for part in ("hip", "uleg", "lleg"))]
+    others = [path for path in others if stage.GetPrimAtPath(path)]
+    arm = [f"{prim_path}/{name}" for name in ("arm0_link_sh0", "arm0_link_sh1", *links)]
+    for name, (start, end, radius) in links.items():
+        path = f"{prim_path}/{name}"
+        capsule = UsdGeom.Capsule.Define(stage, f"{path}/shape")
+        capsule.GetAxisAttr().Set("X")
+        capsule.GetRadiusAttr().Set(radius)
+        capsule.GetHeightAttr().Set(end[0] - start[0])
+        capsule.AddTranslateOp().Set(Gf.Vec3d(*((a + b) / 2 for a, b in zip(start, end, strict=True))))
+        UsdGeom.Imageable(capsule).MakeInvisible()
+        UsdPhysics.CollisionAPI.Apply(capsule.GetPrim())
+        apart = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(path)).GetFilteredPairsRel()
+        apart.SetTargets([p for p in (*others, *arm) if p != path])
+
+
 class SpotRig:
     def __init__(self, prim_path: str = "/World/Spot", with_arm: bool = True, position=None) -> None:
         self.with_arm = with_arm
@@ -138,6 +157,7 @@ class SpotRig:
                     new.CreateAttribute(attribute.GetName(), attribute.GetTypeName()).Set(attribute.Get())
             _use_trained_leg_shapes(stage, self._prim_path)
             _add_fingertip_shape(stage, self.wrist_link_path)
+            _add_arm_shapes(stage, self._prim_path)
             self._runner = RobotPolicyRunner(
                 self._spec, prim_path=self._prim_path, articulation=Articulation(self.base_link_path)
             )

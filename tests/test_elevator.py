@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from spotdemo.building import FLOORS
-from spotdemo.elevator import DOOR_WIDTH_M, Elevator
+from spotdemo.building import FLOORS, Pose2D, clearance
+from spotdemo.elevator import DOOR_WIDTH_M, IN_CAR, Elevator, door_box, ground_under, in_doorway
 
 DT = 0.02
 BUTTONS = ("hall_1", "hall_2", "car_1", "car_2")
@@ -124,3 +124,25 @@ def test_both_floors_are_served_when_both_were_called():
     lift.press("car_2")
     assert run(lift, 5, until=is_open(lift, 1)) is not None
     assert run(lift, 40, until=is_open(lift, 2)) is not None
+
+
+def test_the_doorway_is_busy_while_any_part_of_the_robot_is_in_it():
+    assert not in_doorway(FLOORS[1].points["elevator"])  # its nose is at 15.15
+    assert in_doorway(Pose2D(15.45, 5.0, 0.0)) and in_doorway(Pose2D(16.8, 5.0, 0.0))  # nose and tail
+    assert not in_doorway(IN_CAR)
+    assert not in_doorway(FLOORS[1].points["elevator_call"])
+
+
+def test_what_the_robot_stands_on():
+    hall, car = FLOORS[1].points["elevator"], IN_CAR
+    assert ground_under(hall, 0.5, car_z=3.5) == (0.0, 1)
+    assert ground_under(hall, 4.0, car_z=0.0) == (3.5, 2)
+    assert ground_under(car, 2.2, car_z=1.7) == (1.7, 0)  # between the floors
+    assert ground_under(car, 4.0, car_z=3.5) == (3.5, 2)
+
+
+def test_the_door_slides_south_out_of_the_way():
+    shut = next(b for b in FLOORS[1].boxes if b.name == "elevator_door")
+    assert door_box(0.0) == shut
+    assert clearance(FLOORS[1].points["elevator"], [door_box(1.2)]) > clearance(FLOORS[1].points["elevator"], [shut])
+    assert door_box(1.2).centre[1] == pytest.approx(3.8)

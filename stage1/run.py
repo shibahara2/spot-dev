@@ -1,6 +1,6 @@
 """Start the simulator and the ROS containers together, judge the outcome, and stop everything again.
 
-  python stage1/run.py map --seed 1          make the map of floor 1
+  python stage1/run.py map --seed 1          make the map of floor 1; --floor 2 for the other
   python stage1/run.py patrol                walk the round of floor 1
   python stage1/run.py silence               kill Nav2 while the robot walks
   python stage1/run.py io                    check /scan and the /cmd_vel watchdog
@@ -160,14 +160,15 @@ def check_io(args) -> int:
 
 
 def make_map(args) -> int:
-    from spotdemo.building import FLOOR1, POINTS
+    from spotdemo.building import FLOORS
     from spotdemo.map_eval import evaluate_map, fit_pose, load_map, occupied_points
     from spotdemo.nav_eval import load_truth, motion_faults
     from spotdemo.result import write_result
 
     with Session(args.name, args.domain) as session:
         session.start_ros("slam", ["ros2", "launch", "nav/slam.launch.py"])
-        start_simulator(session, "--seed", str(args.seed), "--drive-map", gui=args.gui)
+        above = ["--elevator", "--start-floor", str(args.floor)] if args.floor > 1 else []
+        start_simulator(session, "--seed", str(args.seed), "--drive-map", *above, gui=args.gui)
         session.wait_for_line("sim", "sim: route finished", 900)
         time.sleep(5)  # the map is redrawn every 2 s
         target = f"/workspace/results/{args.name}_map"
@@ -177,13 +178,13 @@ def make_map(args) -> int:
         session.start_ros("saver", saver)
         session.wait("saver", 60)
         session.stop("sim")
-    truth = load_truth(REPO / f"results/{args.name}_truth.npz")
+    truth, floor = load_truth(REPO / f"results/{args.name}_truth.npz"), FLOORS[args.floor]
     drawn = load_map(REPO / f"results/{args.name}_map.yaml")
     # Lay the map over the floor plan once, as one would on site; the points of the patrol come from the plan.
-    start = fit_pose(occupied_points(*drawn), FLOOR1, POINTS["home"])
+    start = fit_pose(occupied_points(*drawn), floor.boxes, floor.points["home" if args.floor == 1 else "elevator"])
     (REPO / f"results/{args.name}_map_origin.json").write_text(json.dumps(asdict(start)) + "\n")
-    result = evaluate_map(*drawn, FLOOR1, start)
-    faults = motion_faults(truth, FLOOR1)
+    result = evaluate_map(*drawn, floor.boxes, start, floor.mapping_route)
+    faults = motion_faults(truth, floor.boxes)
     passed = result.pop("passed") and not faults["fell"] and faults["min_clearance_m"] > 0
     return write_result(args.name, passed, result | faults | {"seed": args.seed})
 
@@ -275,6 +276,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=["map", "io", "patrol", "silence"])
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--floor", type=int, default=1, choices=[1, 2], help="the floor to map")
     parser.add_argument("--domain", type=int, default=42)
     parser.add_argument("--gui", action="store_true")
     parser.add_argument("--name", default=None)

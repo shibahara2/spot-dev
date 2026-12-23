@@ -68,6 +68,11 @@ def _nearest(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.concatenate([np.linalg.norm(part[:, None] - b, axis=-1).min(1) for part in parts])
 
 
+def distance_to_boxes(points: np.ndarray, boxes) -> np.ndarray:
+    """From each point to the nearest wall of any box, seen from above."""
+    return _nearest(points, _outlines(boxes))
+
+
 def fit_pose(points: np.ndarray, boxes, guess: Pose2D, rounds: int = 60) -> Pose2D:
     """Lay points seen from an unknown pose over the floor plan and return that pose in building coordinates.
 
@@ -99,12 +104,13 @@ def occupied_points(grid: np.ndarray, resolution: float, origin: Pose2D) -> np.n
     return np.c_[origin.x + (col + 0.5) * resolution, origin.y + (row + 0.5) * resolution]
 
 
-def evaluate_map(grid: np.ndarray, resolution: float, origin: Pose2D, boxes, start: Pose2D) -> dict:
+def evaluate_map(grid: np.ndarray, resolution: float, origin: Pose2D, boxes, start: Pose2D,
+                 route=MAPPING_ROUTE) -> dict:  # fmt: skip
     """The map frame's zero is the pose `start` in building coordinates, where mapping began."""
     x, y = occupied_points(grid, resolution, origin).T
     c, s = np.cos(start.yaw), np.sin(start.yaw)
     occupied = np.c_[start.x + x * c - y * s, start.y + x * s + y * c]
-    route = np.array(MAPPING_ROUTE)
+    route = np.array(route)
     eyes = np.vstack([np.linspace(a, b, 6) for a, b in zip(route, route[1:])])
     surface = _outlines(boxes)
     surface = surface[_visible(surface, boxes, eyes)]

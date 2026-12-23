@@ -44,3 +44,10 @@ def test_clearance_uses_heading():
 
 def test_patrol_starts_and_ends_at_home():
     assert PATROL[0] == PATROL[-1] == "home" and set(PATROL) == set(POINTS) - SERVICE_POINTS
+
+
+def test_what_hangs_above_the_robot_is_not_in_its_way():
+    under = Pose2D(16.1, 5.0, 0.0)  # in the doorway, the door gone
+    lintel = [b for b in FLOOR1 if b.name == "elevator_lintel"]
+    assert clearance(under, lintel) == float("inf")
+    assert not np.isfinite(ideal_scan(Pose2D(15.0, 5.0, 0.0), lintel)).any()

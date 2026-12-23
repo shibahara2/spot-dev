@@ -35,16 +35,24 @@ parser.add_argument("--meter", action="append", default=[], metavar="NAME=VALUE"
 parser.add_argument("--meter-sweep", type=int, default=None, metavar="SEED",
                     help="give every meter another value each time the arm is stowed")
 parser.add_argument("--hot", action="append", default=[], metavar="EQUIPMENT=CELSIUS", help="an overheated spot")
+parser.add_argument("--elevator", action="store_true", help="floor 2 and the elevator, too")
+parser.add_argument("--start-floor", type=int, default=1, choices=[1, 2])
+parser.add_argument("--car-at", type=int, default=1, choices=[1, 2], help="the floor where the car waits")
+parser.add_argument("--dwell", type=float, default=30.0, help="seconds that the elevator's door stays open")
+parser.add_argument("--dead-button", action="append", default=[], metavar="NAME", help="a button that does nothing")
+parser.add_argument("--in-car-box", action="store_true", help="something stands in the car")
 args = parser.parse_args()
 app = SimulationApp({"headless": args.headless})
 
 import numpy as np
 
 from spotdemo.arm_kin import ArmKinematics
-from spotdemo.building import FLOOR1, MAPPING_ROUTE, POINTS, Box, clearance
+from spotdemo.building import FLOOR1, FLOORS, Box, clearance
+from spotdemo.elevator import Elevator
 from spotdemo.meters import meters_on, sweep
 from spotdemo.pose import flat, to_matrix, to_rpy
 from spotdemo.sim.building import add_box, build
+from spotdemo.sim.elevator import HandForce, SimElevator, build_floors
 from spotdemo.sim.meters import Dials
 from spotdemo.sim.rig import SpotRig
 from spotdemo.sim.sensors import attach_sensors
@@ -63,8 +71,14 @@ def main() -> int:
     from isaacsim.core.rendering_manager import ViewportManager
 
     world = World(app)
-    build(FLOOR1)
-    meters, equipment = meters_on((1,)), equipment_on((1,))
+    lift = force = None
+    if args.elevator:
+        build_floors()
+        lift = SimElevator(Elevator(args.car_at, args.dwell), set(args.dead_button), args.in_car_box)
+    else:
+        build(FLOOR1)
+    floors = tuple(FLOORS) if args.elevator else (1,)
+    meters, equipment = meters_on(floors), equipment_on(floors)
     dials = Dials(meters)
     for name, value in (setting.split("=") for setting in args.meter):
         dials.set(name, float(value))
@@ -72,19 +86,23 @@ def main() -> int:
     if not hot.keys() <= equipment.keys():
         raise SystemExit(f"--hot knows only {list(equipment)}")
     values = iter(()) if args.meter_sweep is None else sweep(meters, args.meter_sweep)
-    home = POINTS["home"]
-    rig = SpotRig(position=[home.x, home.y, 0.8])
+    begin = FLOORS[args.start_floor]
+    home = begin.points["home" if args.start_floor == 1 else "elevator"]
+    rig = SpotRig(position=[home.x, home.y, 0.8 + begin.z])
     world.add_rig(rig)
+    if lift:
+        force = HandForce(rig.wrist_link_path)
     keep = attach_sensors(rig, camera=args.camera)  # noqa: F841 - the publishers stop when these are collected
     from spotdemo.sim.ros_io import RosIO  # needs the ROS bridge that attach_sensors enables
 
     world.play()
     for _ in range(round(SETTLE_S / FRAME_DT)):
         world.frame()
-    io = RosIO(rig, args.seed)
+    io = RosIO(rig, args.seed, force)
+    io.drive.ground = begin.z
     waiting = [(Box(n, (float(x), float(y), float(sz) / 2), (float(sx), float(sy), float(sz)), (0.75, 0.55, 0.3)), t)
                for n, x, y, sx, sy, sz, t in args.box]  # fmt: skip
-    operator = Operator(MAPPING_ROUTE) if args.drive_map else None
+    operator = Operator(begin.mapping_route) if args.drive_map else None
     body = RigidPrim(rig.base_link_path) if args.push_after is not None else None
     stop: list[int] = []
     for number in (signal.SIGTERM, signal.SIGINT):
@@ -95,14 +113,20 @@ def main() -> int:
             dials.set(name, value)
 
     kin = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
-    noise, present = np.random.default_rng(args.seed + 2000), list(FLOOR1)
+    noise, present = np.random.default_rng(args.seed + 2000), {n: list(FLOORS[n].boxes) for n in floors}
+    ground, floor = begin.z, begin.number
 
     change_meters()
+    rode: list[tuple] = []
     log, shown, arm_out, placed, walking_since, finished = [], [], False, [], None, None
     wall, begun = time.monotonic(), io.now()
     print("sim: ready", flush=True)
     while not stop and io.now() - begun < args.seconds and app.is_running():
         now, pose = io.now(), flat(*rig.base_pose())
+        if lift:
+            lift.step(FRAME_DT, now, pose, rig.base_pose()[0][2])
+            ground, floor = lift.under(pose, rig.base_pose()[0][2])
+            io.drive.ground = ground
         if operator is not None and now - begun > 5.0:  # SLAM has had time to start
             io.drive.request(*operator.command(pose))
             if operator.done and finished is None:
@@ -112,9 +136,9 @@ def main() -> int:
             for box, trigger in [w for w in waiting if event == f"leaving:{w[1]}"]:
                 if clearance(pose, [box]) < MIN_BOX_DISTANCE_M:
                     raise RuntimeError(f"box {box.name} would appear within {MIN_BOX_DISTANCE_M} m of the robot")
-                add_box(box)
-                present.append(box)
-                placed.append((now, *box.centre, *box.size))
+                add_box(box, ground)
+                present[floor].append(box)
+                placed.append((now, *box.centre[:2], box.centre[2] + ground, *box.size))
                 waiting.remove((box, trigger))
                 print(f"sim: placed {box.name} at t={now:.1f}", flush=True)
         if walking_since is None and np.any(io.drive.wanted):
@@ -128,22 +152,29 @@ def main() -> int:
         arm_out = io.arm.busy
         if args.camera and arm_out and len(log) % THERMAL_EVERY == 0:
             at, (w, *xyz) = rig.base_pose()
-            io.publish_thermal(thermal_image(to_matrix(at, (*xyz, w)) @ kin.camera(rig.arm_q()), present, hot, noise))
+            at = at - (0.0, 0.0, ground)
+            io.publish_thermal(thermal_image(to_matrix(at, (*xyz, w)) @ kin.camera(rig.arm_q()), present[floor or 1], hot, noise))
         if not args.headless:  # follow the robot, steeply enough to see it behind walls and equipment
-            eye, target = [pose.x - 1.6, pose.y - 1.6, 6.5], [pose.x, pose.y, 0.4]
+            eye, target = [pose.x - 1.6, pose.y - 1.6, 6.5 + ground], [pose.x, pose.y, 0.4 + ground]
             ViewportManager.set_camera_view("/OmniverseKit_Persp", eye=eye, target=target)
         world.frame()
         pos, quat = rig.base_pose()
         rpy = to_rpy(quat)
         shown.append(list(dials.values().values()))
-        log.append((io.now(), pos[0], pos[1], rpy[2], pos[2], np.abs(rpy[:2]).max(), *io.drive.wanted, *rig.command()))
+        rode.append((floor, pos[2], *((lift.logic.z, lift.logic.vz, *lift.logic.opening.values()) if lift else ())))
+        log.append((io.now(), pos[0], pos[1], rpy[2], pos[2] - ground, np.abs(rpy[:2]).max(), *io.drive.wanted, *rig.command()))
     factor = (io.now() - begun) / (time.monotonic() - wall)
     t, x, y, yaw, height, tilt, *commands = np.array(log).T
     Path("results").mkdir(exist_ok=True)
+    stood = np.array(rode, dtype=float)
+    ride = {"floor": stood[:, 0].astype(int), "z": stood[:, 1]}
+    if lift:
+        ride |= {"car_z": stood[:, 2], "car_vz": stood[:, 3], "doors": stood[:, 4:]}
+        ride |= {"pressed_t": np.array([t for t, _ in lift.pressed]), "pressed": np.array([n for _, n in lift.pressed], dtype=str)}
     np.savez(f"results/{args.name}_truth.npz", t=t, x=x, y=y, yaw=yaw, height=height, tilt=tilt,
              wanted=np.array(commands[:3]).T, sent=np.array(commands[3:]).T, command_times=np.array(io.command_times),
              boxes=np.array(placed).reshape(-1, 7), realtime_factor=factor,
-             hot_names=np.array(sorted(hot), dtype=str), meter_names=np.array(list(dials.values())), meters=np.array(shown))  # fmt: skip
+             hot_names=np.array(sorted(hot), dtype=str), meter_names=np.array(list(dials.values())), meters=np.array(shown), **ride)  # fmt: skip
     print(f"sim: saved, realtime factor {factor:.2f}", flush=True)
     return 0
 

@@ -30,6 +30,7 @@ class Drive:
         self.velocity = np.zeros(3)
         self.fallen = False
         self.planted = False
+        self.ground = 0.0  # height of what the robot stands on
         self._stance = Stance()
         self.hold = False  # the arm is out: stand still, whoever asks
 
@@ -40,7 +41,7 @@ class Drive:
         """Call once per frame."""
         pos, quat = self._rig.base_pose()
         tilt = float(np.abs(to_rpy(quat)[:2]).max())
-        if not self.fallen and (pos[2] < MIN_HEIGHT_M or tilt > MAX_TILT_RAD):
+        if not self.fallen and (pos[2] - self.ground < MIN_HEIGHT_M or tilt > MAX_TILT_RAD):
             self.fallen = True
             self._rig.plant()
         last, self.odom = self.odom, self._odometry.update(flat(pos, quat))

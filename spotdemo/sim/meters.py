@@ -8,9 +8,12 @@ import tempfile
 from pathlib import Path
 
 import omni.usd
-from pxr import Gf, Sdf, UsdGeom, UsdShade, Vt
+from pxr import Gf, Sdf, UsdGeom, Vt
 
+from spotdemo.building import FLOORS
 from spotdemo.meters import DIAL_M, RIM, Meter, draw_face, needle_angle
+from spotdemo.sim.building import floor_root
+from spotdemo.sim.paint import paint
 
 SEGMENTS = 64
 NEEDLE_RED = (0.6, 0.01, 0.01)
@@ -26,11 +29,12 @@ class Dials:
             self.set(meter.name, meter.usual)
 
     def _add(self, meter: Meter) -> None:
-        path = f"/World/Meters/{meter.name}"
+        path = f"{floor_root(meter.floor)}/Meters/{meter.name}"
         root = UsdGeom.Xform.Define(self._stage, path)
         # Rows are the dial's axes: x to the right as seen by the reader, y up, z towards the reader.
+        x, y, z = meter.centre
         nx, ny = math.cos(meter.yaw), math.sin(meter.yaw)
-        root.AddTransformOp().Set(Gf.Matrix4d(-ny, nx, 0, 0, 0, 0, 1, 0, nx, ny, 0, 0, *meter.centre, 1))
+        root.AddTransformOp().Set(Gf.Matrix4d(-ny, nx, 0, 0, 0, 0, 1, 0, nx, ny, 0, 0, x, y, z + FLOORS[meter.floor].z, 1))
 
         radius = DIAL_M / 2
         body = UsdGeom.Cylinder.Define(self._stage, f"{path}/body")
@@ -49,7 +53,7 @@ class Dials:
         face.GetSubdivisionSchemeAttr().Set("none")
         st = UsdGeom.PrimvarsAPI(face).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, "vertex")
         st.Set(Vt.Vec2fArray([Gf.Vec2f(0.5 + x * RIM, 0.5 + y * RIM) for x, y in circle]))
-        self._paint(face, path, self._picture(meter))
+        paint(self._stage, face, path, self._picture(meter))
 
         needle = UsdGeom.Xform.Define(self._stage, f"{path}/needle")
         self._needles[meter.name] = needle.AddRotateZOp()
@@ -73,26 +77,6 @@ class Dials:
         file = self._pictures / f"{meter.name}.png"
         draw_face(meter).save(file)
         return str(file)
-
-    def _paint(self, face, path: str, picture: str) -> None:
-        material = UsdShade.Material.Define(self._stage, f"{path}/paint")
-        shader = UsdShade.Shader.Define(self._stage, f"{path}/paint/surface")
-        shader.CreateIdAttr("UsdPreviewSurface")
-        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.9)
-        reader = UsdShade.Shader.Define(self._stage, f"{path}/paint/st")
-        reader.CreateIdAttr("UsdPrimvarReader_float2")
-        reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
-        texture = UsdShade.Shader.Define(self._stage, f"{path}/paint/texture")
-        texture.CreateIdAttr("UsdUVTexture")
-        texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(picture)
-        texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
-            reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
-        )
-        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(
-            texture.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
-        )
-        material.CreateSurfaceOutput().ConnectToSource(shader.CreateOutput("surface", Sdf.ValueTypeNames.Token))
-        UsdShade.MaterialBindingAPI.Apply(face.GetPrim()).Bind(material)
 
     def set(self, name: str, value: float) -> None:
         self._needles[name].Set(math.degrees(needle_angle(self._meters[name], value)))

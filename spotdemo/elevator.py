@@ -4,8 +4,9 @@ It knows nothing about the robot except what a real one would: its buttons are p
 """
 
 import math
+from dataclasses import replace
 
-from spotdemo.building import FLOORS, Box, Pose2D
+from spotdemo.building import FLOORS, SHELL, Box, Pose2D, outline
 
 CAR_X, CAR_Y = (16.25, 18.15), (4.2, 5.8)  # inside the car
 DOOR_X, DOOR_Y = 15.9, (4.4, 5.6)  # the face of the closed door towards the hall
@@ -16,6 +17,7 @@ IN_CAR = Pose2D(17.22, 5.0, 0.0)  # where the robot stands to ride, facing the p
 SPEED, ACCELERATION = 0.5, 0.3
 OPENING_S, CLOSING_S = 2.0, 3.0
 AFTER_CAR_BUTTON_S = 3.0
+STANDING_M = 0.5  # about the height of the robot's body above what it stands on
 
 
 def _wall(name: str, x: tuple[float, float], y: tuple[float, float]) -> Box:
@@ -28,6 +30,29 @@ CAR_WALLS: tuple[Box, ...] = (
     _wall("car_south", CAR_X, (CAR_Y[0] - WALL_M, CAR_Y[0])),
     _wall("car_north", CAR_X, (CAR_Y[1], CAR_Y[1] + WALL_M)),
 )
+
+
+SHUT_DOOR = next(b for b in SHELL if b.name == "elevator_door")
+
+
+def door_box(width: float) -> Box:
+    """The door when it is open this wide; it slides to the south."""
+    x, y, z = SHUT_DOOR.centre
+    return replace(SHUT_DOOR, centre=(x, y - width, z))
+
+
+def in_doorway(pose: Pose2D) -> bool:
+    (x0, y0), (x1, y1) = outline(pose).min(0), outline(pose).max(0)
+    return x0 < DOORWAY_X[1] and x1 > DOORWAY_X[0] and y0 < DOOR_Y[1] and y1 > DOOR_Y[0]
+
+
+def ground_under(at: Pose2D, z: float, car_z: float) -> tuple[float, int]:
+    """Height of what carries a robot whose body is at z, and its floor; 0 when that is between the floors."""
+    if at.x > CAR_X[0] and CAR_Y[0] < at.y < CAR_Y[1]:
+        level = next((n for n, f in FLOORS.items() if abs(f.z - car_z) < 0.01), 0)
+        return car_z, level
+    nearest = min(FLOORS.values(), key=lambda f: abs(f.z + STANDING_M - z))
+    return nearest.z, nearest.number
 
 
 def _floor_of(button: str) -> int:

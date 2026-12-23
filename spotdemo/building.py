@@ -111,10 +111,12 @@ FLOOR1, POINTS, MAPPING_ROUTE = _FLOOR1.boxes, _FLOOR1.points, _FLOOR1.mapping_r
 PATROL: tuple[str, ...] = ("home", "transformer_1", "elevator", "transformer_2", "switchboard", "home")
 
 # The robot seen from above in its body frame; the back includes the arm as it is carried.
+ROBOT_HEIGHT_M = 1.3  # with the lidar; also up to where scans look
 FOOTPRINT = np.array([[0.55, 0.28], [-0.75, 0.28], [-0.75, -0.28], [0.55, -0.28]])
 
 
-def _corners(pose: Pose2D) -> np.ndarray:
+def outline(pose: Pose2D) -> np.ndarray:
+    """The robot's four corners seen from above."""
     c, s = np.cos(pose.yaw), np.sin(pose.yaw)
     return FOOTPRINT @ np.array([[c, s], [-s, c]]) + (pose.x, pose.y)
 
@@ -134,8 +136,13 @@ def _distance(p: np.ndarray, q: np.ndarray) -> float:
     return float(gap) if gap <= 0 else min(_to_segments(p, q), _to_segments(q, p))
 
 
+def in_the_way(box: Box) -> bool:
+    """Whether the box reaches down to the height of the robot."""
+    return box.centre[2] - box.size[2] / 2 < ROBOT_HEIGHT_M
+
+
 def clearance(pose: Pose2D, boxes) -> float:
     """Shortest distance from the robot's outline to any box; zero or negative when they touch."""
-    outline = _corners(pose)
+    corners = outline(pose)
     signs = np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]]) / 2
-    return min((_distance(outline, signs * b.size[:2] + b.centre[:2]) for b in boxes), default=float("inf"))
+    return min((_distance(corners, signs * b.size[:2] + b.centre[:2]) for b in filter(in_the_way, boxes)), default=float("inf"))
