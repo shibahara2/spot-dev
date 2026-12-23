@@ -89,7 +89,7 @@ class Toolbox:
         self.robot, self._client, self._log = robot, client, log
         self.floors, self.lift, self.schema = floors, lift, schema(floors)
         self._failed_rides = dict.fromkeys(floors, 0)  # in a row, by the floor asked for
-        self._press = press or (lambda button: press_button(robot, button))
+        self._press = press or (lift.press if lift else lambda button: press_button(robot, button))
         self.records: list[Record] = []
         self.findings: str | None = None
         self.note: str | None = None  # why there are no findings

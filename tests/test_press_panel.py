@@ -199,3 +199,12 @@ def test_the_button_is_reached_wherever_the_robot_stops(button):
                 r = robot(type(place)(place.x + dx, place.y + dy, np.radians(degrees)), panel=panel)
                 assert press_button(r, button) is None, (dx, dy, degrees)
                 assert r.hand.deepest < 0.012
+
+
+def test_in_the_car_a_better_idea_of_the_place_is_used():
+    """Measured in Isaac Sim: in the car, which is not on its map, the navigation was 28 cm off."""
+    at = type(IN_CAR)(17.32, 4.94, 0.0)
+    r = robot(at, type(IN_CAR)(17.04, 4.93, -0.01), panel="car")
+    assert press_button(r, "car_2") == "panel_not_found"
+    r = robot(at, type(IN_CAR)(17.04, 4.93, -0.01), panel="car")
+    assert press_button(r, "car_2", at) is None

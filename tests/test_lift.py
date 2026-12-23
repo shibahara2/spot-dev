@@ -114,7 +114,12 @@ class FakeRobot:
         self.went.append(point)
         return GoResult(True, None, self.world.walk_s)
 
-    def press(self, button):
+    def press(self, button, at):
+        if button.startswith("car"):  # by the walls of the car, not by the navigation
+            real = self.world.at
+            assert np.hypot(at.x - real.x, at.y - real.y) < 0.03 and abs(at.yaw - real.yaw) < 0.03
+        else:
+            assert at is None
         assert self.world.speed == (0.0, 0.0, 0.0)
         self.pressed.append(button)
         self.world.run(8.0)
@@ -252,3 +257,12 @@ def test_it_ends_in_time():
     robot = FakeRobot(World(walk_s=90.0, dwell_s=2.0))
     assert lift_for(robot).change_floor(2) == "timeout"
     assert robot.world.t < 420
+
+
+def test_a_single_button_can_be_pressed_in_the_car_long_after_a_ride():
+    robot = FakeRobot(World(), dead=["car_2"])
+    lift = lift_for(robot)
+    assert lift.change_floor(2) == "button_failed" and robot.at == "car"
+    robot.world.run(400.0)  # the VLM thinks; the time for the ride is long over
+    robot.dead.clear()
+    assert lift.press("car_2") is None

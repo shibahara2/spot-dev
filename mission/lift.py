@@ -67,17 +67,27 @@ class _Track:
 
 
 class Lift:
-    """robot is a SpotRobot. press(button) returns why the lamp did not come on, or None."""
+    """robot is a SpotRobot. press(button, at) returns why the lamp did not come on, or None; see press_button."""
 
-    def __init__(self, robot, press: Callable[[str], str | None] | None = None, fits=None) -> None:
+    def __init__(self, robot, press: Callable[[str, Pose2D | None], str | None] | None = None, fits=None) -> None:
         self._robot, self._nav = robot, robot.navigator
-        self._press = press or (lambda button: press_button(robot, button))
+        self._press = press or (lambda button, at: press_button(robot, button, at))
         self._fits = fits or fits_from_files()
         self._end, self._track = 0.0, None
         self._before: Pose2D | None = None  # the odometry when the last scan began
         self._gap, self._turned_back = 0.0, []
         # what was tried: from, to, reason, begun, t, where it believes to be, and when it turned back at the door
         self.rides: list[dict] = []
+
+    def press(self, button: str) -> str | None:
+        """Press one button from where the robot stands. In the car it knows its place by the walls."""
+        at = None
+        if self._robot.at == "car":
+            seen = self._nav.scan()
+            if seen is None:
+                return "localization_lost"
+            at = self._track.now(seen[1])
+        return self._press(button, at)
 
     def change_floor(self, floor: int) -> str | None:
         """None when the robot stands before the elevator on that floor; otherwise the reason.
@@ -146,7 +156,7 @@ class Lift:
             raise _Failed(result.reason)
 
     def _push(self, button: str) -> None:
-        reason = self._press(button)
+        reason = self.press(button)
         self._nav.catch_up()  # it did not listen meanwhile
         if reason:
             raise _Failed(reason)

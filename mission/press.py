@@ -3,9 +3,11 @@
 import numpy as np
 
 from mission.robot import Frame, SpotRobot
+from spotdemo.building import Pose2D
 from spotdemo.camera import HAND
 from spotdemo.gaze import view
 from spotdemo.panel import BUTTON_RADIUS_M, PANELS, Panel, is_lit, locate
+from spotdemo.pose import to_matrix, to_quat
 from spotdemo.press import PressController
 
 # Distance from the panel and height of the camera. From above: the arm cannot fold up far enough to look level at a
@@ -91,14 +93,22 @@ def _push(robot: SpotRobot, place: np.ndarray, normal: np.ndarray) -> str | None
     return press.reason
 
 
-def press_button(robot: SpotRobot, button: str) -> str | None:
+def _on_the_floor(x: float, y: float, yaw: float) -> np.ndarray:
+    return to_matrix((x, y, 0.0), to_quat(0, 0, yaw))
+
+
+def press_button(robot: SpotRobot, button: str, at: Pose2D | None = None) -> str | None:
     """Press until the lamp is on, three times at most. None means that it is on; otherwise the reason.
 
-    The panel is looked for again after every push: the lamp decides, not the push.
+    The panel is looked for again after every push: the lamp decides, not the push. at is where the robot stands, if that
+    is known better than by the navigation, whose map knows no car.
     """
     body = robot.navigator.body_in_building()
     if body is None:
         return "localization_lost"
+    if at is not None:
+        x, y, yaw = body[0, 3], body[1, 3], np.arctan2(body[1, 0], body[0, 0])
+        body = _on_the_floor(at.x, at.y, at.yaw) @ np.linalg.inv(_on_the_floor(x, y, yaw)) @ body  # keeps height and tilt
     panel = panel_of(button)
     right, up = panel.buttons[button]
     registered = np.array([panel.centre[0], panel.centre[1] - right, panel.centre[2] + up])

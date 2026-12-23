@@ -60,6 +60,9 @@ class FakeLift:
     def __init__(self, robot, fails=(), stays_in_car=False):
         self.robot, self.fails, self.stays_in_car, self.asked, self.rides = robot, list(fails), stays_in_car, [], []
 
+    def press(self, button):
+        return self.robot.press(button)
+
     def change_floor(self, floor):
         if self.robot.floor is None:
             return "localization_lost"
