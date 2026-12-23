@@ -42,14 +42,14 @@ import numpy as np
 
 from spotdemo.arm_kin import ArmKinematics
 from spotdemo.building import FLOOR1, MAPPING_ROUTE, POINTS, Box, clearance
-from spotdemo.meters import METERS, sweep
+from spotdemo.meters import meters_on, sweep
 from spotdemo.pose import flat, to_matrix, to_rpy
 from spotdemo.sim.building import add_box, build
 from spotdemo.sim.meters import Dials
 from spotdemo.sim.rig import SpotRig
 from spotdemo.sim.sensors import attach_sensors
 from spotdemo.sim.world import FRAME_DT, World
-from spotdemo.thermal import EQUIPMENT, thermal_image
+from spotdemo.thermal import equipment_on, thermal_image
 from stage1.drive_map import Operator
 
 MIN_BOX_DISTANCE_M = 1.0
@@ -64,13 +64,14 @@ def main() -> int:
 
     world = World(app)
     build(FLOOR1)
-    dials = Dials(METERS)
+    meters, equipment = meters_on((1,)), equipment_on((1,))
+    dials = Dials(meters)
     for name, value in (setting.split("=") for setting in args.meter):
         dials.set(name, float(value))
     hot = {name: float(value) for name, value in (setting.split("=") for setting in args.hot)}
-    if not hot.keys() <= EQUIPMENT.keys():
-        raise SystemExit(f"--hot knows only {list(EQUIPMENT)}")
-    values = iter(()) if args.meter_sweep is None else sweep(METERS, args.meter_sweep)
+    if not hot.keys() <= equipment.keys():
+        raise SystemExit(f"--hot knows only {list(equipment)}")
+    values = iter(()) if args.meter_sweep is None else sweep(meters, args.meter_sweep)
     home = POINTS["home"]
     rig = SpotRig(position=[home.x, home.y, 0.8])
     world.add_rig(rig)

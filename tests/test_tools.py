@@ -155,3 +155,12 @@ def test_a_reading_just_below_the_limit_is_to_be_checked(value, near, over):
     result = tools.call("read_meter", '{"target": "transformer_1_temp"}')
     assert (result["near_limit"], result["over_limit"]) == (near, over)
     assert (tools.records[0].near, tools.records[0].abnormal) == (near, over)
+
+
+def test_stage_2_still_offers_floor_1_only():
+    offered = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in box().schema}
+    assert set(offered["go_to"]["point"]["enum"]) == {"home", "transformer_1", "transformer_2", "switchboard", "elevator"}
+    assert set(offered["read_meter"]["target"]["enum"]) == {"transformer_1_temp", "switchboard_current"}
+    assert set(offered["check_thermal"]["target"]["enum"]) == {"transformer_1", "transformer_2", "switchboard"}
+    points = box().call("list_points", "{}")["points"]
+    assert "elevator_call" not in str(points) and "switchgear" not in str(points)

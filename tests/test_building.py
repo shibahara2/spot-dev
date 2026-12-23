@@ -1,19 +1,35 @@
 import numpy as np
 import pytest
 
-from spotdemo.building import FLOOR1, MAPPING_ROUTE, PATROL, POINTS, Box, Pose2D, clearance
+from spotdemo.building import FLOOR1, FLOORS, PATROL, POINTS, SERVICE_POINTS, Box, Pose2D, clearance
+from spotdemo.scan import ideal_scan
 
 
-def test_mapping_route_is_free():
-    for a, b in zip(MAPPING_ROUTE, MAPPING_ROUTE[1:]):
+@pytest.mark.parametrize("floor", FLOORS.values(), ids=lambda f: f"floor{f.number}")
+def test_mapping_route_is_free(floor):
+    for a, b in zip(floor.mapping_route, floor.mapping_route[1:]):
         a, b = np.array(a), np.array(b)
         yaw = np.arctan2(*(b - a)[::-1])
         for s in np.linspace(0, 1, int(np.linalg.norm(b - a) / 0.1) + 1):
-            assert clearance(Pose2D(*(a + s * (b - a)), yaw), FLOOR1) > 0.2
+            assert clearance(Pose2D(*(a + s * (b - a)), yaw), floor.boxes) > 0.2
 
 
-def test_every_point_is_free():
-    assert all(clearance(p, FLOOR1) > 0.25 for p in POINTS.values())
+@pytest.mark.parametrize("floor", FLOORS.values(), ids=lambda f: f"floor{f.number}")
+def test_every_point_is_free(floor):
+    assert all(clearance(p, floor.boxes) > 0.25 for p in floor.points.values())
+
+
+def test_the_elevator_is_at_the_same_place_on_both_floors():
+    for name in ("elevator", "elevator_call"):
+        assert FLOORS[1].points[name] == FLOORS[2].points[name]
+
+
+def test_the_closed_door_leaves_no_gap_in_floor_1():
+    """The saved map was made when the east wall was one piece."""
+    whole = Box("wall_east", (16.1, 5.0, 1.25), (0.2, 10.4, 2.5), (1, 1, 1))
+    before = [b for b in FLOOR1 if not b.name.startswith("wall_east")] + [whole]
+    for name in ("home", "elevator"):
+        assert np.allclose(ideal_scan(POINTS[name], FLOOR1), ideal_scan(POINTS[name], before), atol=0.01)
 
 
 def test_clearance_sees_an_overlap():
@@ -27,4 +43,4 @@ def test_clearance_uses_heading():
 
 
 def test_patrol_starts_and_ends_at_home():
-    assert PATROL[0] == PATROL[-1] == "home" and set(PATROL) == set(POINTS)
+    assert PATROL[0] == PATROL[-1] == "home" and set(PATROL) == set(POINTS) - SERVICE_POINTS

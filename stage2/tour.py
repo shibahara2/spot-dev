@@ -16,8 +16,8 @@ from mission.hand import Hand
 from mission.robot import SpotRobot, inspect_meter
 from nav.navigator import Navigator
 from spotdemo.building import POINTS
-from spotdemo.meters import METERS
-from spotdemo.thermal import EQUIPMENT, overheated, thermal_png
+from spotdemo.meters import METERS, meters_on
+from spotdemo.thermal import equipment_on, overheated, thermal_png
 from vlm.client import VlmClient
 
 
@@ -36,7 +36,7 @@ def start_robot() -> SpotRobot:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", default="meters")
-    parser.add_argument("--meters", nargs="+", default=list(METERS))
+    parser.add_argument("--meters", nargs="+", default=list(meters_on((1,))))
     parser.add_argument("--times", type=int, default=4)
     parser.add_argument("--thermal", action="store_true", help="look for heat instead")
     args = parser.parse_args()
@@ -45,7 +45,7 @@ def main() -> int:
     robot = start_robot()
     folder = Path("results") / args.name
     folder.mkdir(parents=True, exist_ok=True)
-    for equipment in EQUIPMENT.values() if args.thermal else ():
+    for equipment in equipment_on((1,)).values() if args.thermal else ():
         result = robot.go_to(equipment.point)
         arrivals.append({"point": equipment.point, "ok": result.ok, "reason": result.reason, "t": robot.now()})
         if not result.ok:

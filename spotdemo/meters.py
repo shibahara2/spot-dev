@@ -1,10 +1,10 @@
-"""The meters on floor 1: where they hang, what their dials look like. No simulator needed.
+"""The meters: where they hang, what their dials look like. No simulator needed.
 
 The VLM reads dials with a number at every tenth or so of the range reliably, and coarser ones not.
 """
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,6 +31,7 @@ class Meter:
     unit: str
     limit: float  # more than this is abnormal
     usual: float
+    floor: int = 1
 
     @property
     def span(self) -> float:
@@ -44,8 +45,16 @@ METERS: dict[str, Meter] = {
               0, 100, 10, 2, "°C", 80, 62),
         Meter("switchboard_current", "配電盤 電流計", "switchboard", (4.0, 9.27, 1.2), -math.pi / 2,
               0, 150, 10, 5, "A", 120, 80),
+        Meter("switchgear_1_voltage", "開閉装置1 電圧計", "switchgear_1", (2.6, 9.27, 1.2), -math.pi / 2,
+              0, 10, 1, 0.2, "kV", 7.5, 6.6, floor=2),
+        Meter("switchgear_2_temp", "開閉装置2 温度計", "switchgear_2", (6.8, 9.27, 1.2), -math.pi / 2,
+              0, 100, 10, 2, "°C", 80, 45, floor=2),
     )
 }  # fmt: skip
+
+
+def meters_on(floors: Iterable[int]) -> dict[str, Meter]:
+    return {name: m for name, m in METERS.items() if m.floor in floors}
 
 
 def sweep(meters: dict[str, Meter], seed: int, steps: int = 8) -> Iterator[dict[str, float]]:

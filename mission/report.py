@@ -4,8 +4,8 @@ import base64
 from html import escape
 
 from mission.tools import UNREAD, Record, label
-from spotdemo.meters import METERS
-from spotdemo.thermal import EQUIPMENT
+from spotdemo.meters import METERS, meters_on
+from spotdemo.thermal import EQUIPMENT, equipment_on
 from spotdemo.verdict import deciding
 
 REASONS = {
@@ -68,7 +68,7 @@ def _pictures(records: list[Record]) -> str:
 def render(records: list[Record], findings: str | None, note: str | None, calls: list, place: str) -> str:
     """calls are vlm.client.Call; place names where the VLM runs."""
     last = deciding(records)
-    wanted = [("meter", name) for name in METERS] + [("thermal", name) for name in EQUIPMENT]
+    wanted = [("meter", name) for name in meters_on((1,))] + [("thermal", name) for name in equipment_on((1,))]
     rows = "".join(_row(*key, last.get(key)) for key in wanted)
     bad = sum(bool(last.get(k) and last[k].abnormal) for k in wanted)
     near = sum(_verdict(last.get(k))[1] == "check" for k in wanted)

@@ -15,6 +15,7 @@ from isaacsim import SimulationApp
 parser = argparse.ArgumentParser()
 parser.add_argument("--headless", action="store_true")
 parser.add_argument("--name", default="dials")
+parser.add_argument("--floor", type=int, default=1)
 args = parser.parse_args()
 app = SimulationApp({"headless": args.headless})
 
@@ -22,10 +23,10 @@ import isaacsim.core.experimental.utils.app as app_utils
 import numpy as np
 from PIL import Image
 
-from spotdemo.building import FLOOR1
+from spotdemo.building import FLOORS
 from spotdemo.camera import HAND
 from spotdemo.dial import crop_dial, find_dial
-from spotdemo.meters import DIAL_M, METERS
+from spotdemo.meters import DIAL_M, meters_on
 from spotdemo.result import write_result
 from spotdemo.sim.building import build
 from spotdemo.sim.meters import Dials
@@ -41,15 +42,16 @@ LIMIT = 0.05
 
 def main() -> int:
     World(app)
-    build(FLOOR1)
-    dials = Dials(METERS)
+    build(FLOORS[args.floor].boxes)
+    meters = meters_on((args.floor,))
+    dials = Dials(meters)
     camera = Observer(size=(HAND.width, HAND.height))
     app_utils.play()  # nothing is rendered before
     app_utils.update_app(steps=20)
     rng, folder = np.random.default_rng(1), Path("results") / args.name
     folder.mkdir(parents=True, exist_ok=True)
     jobs = []
-    for meter in METERS.values():
+    for meter in meters.values():
         centre, normal = np.array(meter.centre), np.array([np.cos(meter.yaw), np.sin(meter.yaw), 0.0])
         for i, part in enumerate(np.linspace(0.03, 0.97, VALUES)):
             value = meter.low + meter.span * part

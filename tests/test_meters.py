@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from spotdemo.building import FLOOR1, POINTS
-from spotdemo.meters import METERS, draw_dial, draw_face, needle_angle, sweep
+from spotdemo.building import FLOORS
+from spotdemo.meters import METERS, draw_dial, draw_face, meters_on, needle_angle, sweep
 
 
 def test_needle_ends():
@@ -14,8 +14,9 @@ def test_needle_ends():
 
 @pytest.mark.parametrize("meter", METERS.values(), ids=METERS)
 def test_every_meter_is_on_its_equipment_and_in_front_of_its_point(meter):
-    box = next(b for b in FLOOR1 if b.name == meter.point)
-    point, normal = POINTS[meter.point], np.array([np.cos(meter.yaw), np.sin(meter.yaw)])
+    floor = FLOORS[meter.floor]
+    box = next(b for b in floor.boxes if b.name == meter.point)
+    point, normal = floor.points[meter.point], np.array([np.cos(meter.yaw), np.sin(meter.yaw)])
     surface = np.array(box.centre[:2]) + normal * box.size[1] / 2
     assert (np.array(meter.centre[:2]) - surface) @ normal == pytest.approx(0.03)
     assert abs(meter.centre[0] - point.x) <= 0.01
@@ -38,3 +39,9 @@ def test_a_sweep_covers_the_whole_range_once():
         assert 150 * (0.03 + 0.94 * i / 8) <= value <= 150 * (0.03 + 0.94 * (i + 1) / 8)
     orders = [[v[m.name] for v in sweep(METERS, seed=s)] for s in (3, 4)]
     assert orders[0] != sorted(orders[0]) and orders[0] != orders[1]
+
+
+def test_every_floor_has_its_own_meters():
+    assert set(meters_on((1,))) == {"transformer_1_temp", "switchboard_current"}
+    assert set(meters_on((2,))) == {"switchgear_1_voltage", "switchgear_2_temp"}
+    assert meters_on((1, 2)) == METERS

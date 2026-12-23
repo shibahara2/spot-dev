@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import numpy as np
 
 from spotdemo.building import FLOOR1, POINTS
-from spotdemo.meters import METERS
+from spotdemo.meters import METERS, meters_on
 from spotdemo.nav_eval import TOLERANCE_M, motion_faults
-from spotdemo.thermal import EQUIPMENT
+from spotdemo.thermal import equipment_on
 from spotdemo.verdict import deciding
 
 LIMIT_PCT = 5.0  # requirement R5
@@ -49,25 +49,27 @@ def evaluate_meters(truth: dict, shots: list[Shot]) -> dict:
     }
 
 
-def evaluate_thermal(hot: set[str], scans: list[dict]) -> dict:
+def evaluate_thermal(hot: set[str], scans: list[dict], floors: tuple[int, ...] = (1,)) -> dict:
     """Passes when all equipment was judged, and exactly the hot ones were called overheated."""
-    judged = {s["equipment"] for s in scans if s["ok"]}
+    judged, wanted = {s["equipment"] for s in scans if s["ok"]}, set(equipment_on(floors))
     found = {s["equipment"] for s in scans if s["ok"] and s["overheated"]}
     return {
-        "passed": judged == set(EQUIPMENT) and found == hot,
+        "passed": judged == wanted and found == hot,
         "hot": sorted(hot),
         "found": sorted(found),
-        "not_judged": sorted(set(EQUIPMENT) - judged),
+        "not_judged": sorted(wanted - judged),
     }
 
 
-def evaluate_mission(truth: dict, ended: str, records: list[dict], blocked: set[str] = frozenset()) -> dict:
+def evaluate_mission(truth: dict, ended: str, records: list[dict], blocked: set[str] = frozenset(),
+                     floors: tuple[int, ...] = (1,)) -> dict:  # fmt: skip
     """Passes when the VLM inspected everything, everything it recorded is right, and the robot is home and well.
 
     blocked names equipment that the robot could not reach: it must be recorded as failed, with a reason.
     """
     last = {key: vars(r) for key, r in deciding([SimpleNamespace(**r) for r in records]).items()}
-    wanted = {("meter", m.name): m.point for m in METERS.values()} | {("thermal", e.name): e.point for e in EQUIPMENT.values()}
+    wanted = {("meter", m.name): m.point for m in meters_on(floors).values()}
+    wanted |= {("thermal", e.name): e.point for e in equipment_on(floors).values()}
     open_ = [name for (kind, name), point in wanted.items() if point not in blocked
              and (last.get((kind, name)) or {}).get("value") is None]  # fmt: skip
     told = all((last.get(key) or {"ok": True})["ok"] is False and last[key]["reason"] for key, point in wanted.items()

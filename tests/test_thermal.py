@@ -4,12 +4,12 @@ import numpy as np
 import pytest
 
 from spotdemo.arm_kin import ArmKinematics
-from spotdemo.building import FLOOR1, POINTS
+from spotdemo.building import FLOOR1, FLOORS
 from spotdemo.pose import to_matrix, to_quat
 from spotdemo.thermal import CAMERA, EQUIPMENT, VIEW_FROM, overheated, scan_result, thermal_image, view_targets
 
 KIN = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
-BOXES = {b.name: b for b in FLOOR1}
+BOXES = {(f.number, b.name): b for f in FLOORS.values() for b in f.boxes}
 
 
 def camera_at(position, target):
@@ -68,11 +68,12 @@ def test_a_wall_hides_heat():
 
 @pytest.mark.parametrize("name", EQUIPMENT)
 def test_normal_equipment_is_below_the_limit(name):
-    box, point = BOXES[name], POINTS[name]
+    floor = FLOORS[EQUIPMENT[name].floor]
+    box, point = BOXES[floor.number, name], floor.points[name]
     camera = camera_at((point.x, point.y, 1.2), (box.centre[0], box.centre[1], 1.2))
-    points, rng = points_seen(camera), np.random.default_rng(5)
+    points, rng = points_seen(camera, floor.boxes), np.random.default_rng(5)
     for _ in range(20):
-        found = scan_result(EQUIPMENT[name], [(thermal_image(camera, FLOOR1, {}, rng), points)])
+        found = scan_result(EQUIPMENT[name], [(thermal_image(camera, floor.boxes, {}, rng), points)])
         assert not overheated(found, EQUIPMENT[name])
         assert found.max_c == pytest.approx(EQUIPMENT[name].surface_c, abs=2)
 
@@ -83,7 +84,8 @@ def test_too_little_seen_is_no_verdict():
 
 @pytest.mark.parametrize("name", EQUIPMENT)
 def test_six_views_cover_the_front_wherever_the_robot_stops(name):
-    rng, point = np.random.default_rng(2), POINTS[name]
+    floor = FLOORS[EQUIPMENT[name].floor]
+    rng, point = np.random.default_rng(2), floor.points[name]
     for _ in range(3):
         dx, dy = rng.uniform(-0.17, 0.17, 2)
         body = to_matrix((point.x + dx, point.y + dy, 0.504), to_quat(0, 0, point.yaw + rng.uniform(-0.22, 0.22)))
@@ -93,4 +95,4 @@ def test_six_views_cover_the_front_wherever_the_robot_stops(name):
             q = KIN.look(VIEW_FROM, seen_from_body - VIEW_FROM)
             assert q is not None
             cameras.append(body @ KIN.camera(q))
-        assert scan(name, cameras, {}).seen_fraction >= 0.8
+        assert scan(name, cameras, {}, boxes=floor.boxes).seen_fraction >= 0.8

@@ -7,9 +7,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from mission.robot import inspect_meter
-from spotdemo.building import POINTS
-from spotdemo.meters import METERS
-from spotdemo.thermal import EQUIPMENT, overheated, thermal_png
+from spotdemo.building import POINTS, SERVICE_POINTS
+from spotdemo.meters import METERS, meters_on
+from spotdemo.thermal import EQUIPMENT, equipment_on, overheated, thermal_png
 from spotdemo.verdict import deciding
 
 FLOOR = 1
@@ -49,13 +49,15 @@ def _tool(name: str, description: str, **choices) -> dict:
     return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
 
 
+STOPS = [name for name in POINTS if name not in SERVICE_POINTS]
+METERS_HERE, EQUIPMENT_HERE = meters_on((FLOOR,)), equipment_on((FLOOR,))
 SCHEMA = [
     _tool("list_points", "点検地点と、そこで点検できる計器と設備の一覧を返す"),
-    _tool("go_to", "登録された地点へ歩いて移動する", point=POINTS),
-    _tool("read_meter", "今いる地点の計器を撮影して値を読む", target=METERS),
-    _tool("check_thermal", "今いる地点の設備を熱画像で調べ、最高温度をしきい値と比べる", target=EQUIPMENT),
+    _tool("go_to", "登録された地点へ歩いて移動する", point=STOPS),
+    _tool("read_meter", "今いる地点の計器を撮影して値を読む", target=METERS_HERE),
+    _tool("check_thermal", "今いる地点の設備を熱画像で調べ、最高温度をしきい値と比べる", target=EQUIPMENT_HERE),
     _tool("capture", 
-          "今いる地点の計器か設備を撮影して報告書に加える。read_meterとcheck_thermalの写真は自動で載るので、普段は使わない", target=[*METERS, *EQUIPMENT], kind=["photo", "thermal"]),
+          "今いる地点の計器か設備を撮影して報告書に加える。read_meterとcheck_thermalの写真は自動で載るので、普段は使わない", target=[*METERS_HERE, *EQUIPMENT_HERE], kind=["photo", "thermal"]),
     _tool("return_home", "出発地点へ戻る"),
     _tool("report", "報告書を作って巡視を終える。測定値は記録から自動で入るので、所見に数値を書かない", findings=None),
 ]
@@ -101,7 +103,7 @@ class Toolbox:
 
     def _list_points(self) -> dict:
         points = []
-        for name in POINTS:
+        for name in STOPS:
             here = [{"name": x.name, "label": x.label} for x in METERS.values() if x.point == name]
             equipment = [{"name": x.name, "label": x.label} for x in EQUIPMENT.values() if x.point == name]
             points.append({"point": name, "label": POINT_LABELS[name], "floor": FLOOR, "read_meter": here,

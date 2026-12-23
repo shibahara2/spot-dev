@@ -4,13 +4,14 @@ The picture is not a physical simulation: every surface has a temperature given 
 """
 
 import io
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from spotdemo.building import FLOOR1, POINTS, Box, Triple
+from spotdemo.building import FLOORS, Box, Triple
 from spotdemo.camera import HAND, Camera
 
 AMBIENT_C = 22.0
@@ -28,6 +29,7 @@ class Equipment:
     label: str
     surface_c: float
     limit_c: float
+    floor: int = 1
 
     @property
     def point(self) -> str:
@@ -54,20 +56,30 @@ EQUIPMENT: dict[str, Equipment] = {
         Equipment("transformer_1", "変圧器1", 45.0, 75.0),
         Equipment("transformer_2", "変圧器2", 48.0, 75.0),
         Equipment("switchboard", "配電盤", 35.0, 75.0),
+        Equipment("switchgear_1", "開閉装置1", 38.0, 75.0, floor=2),
+        Equipment("switchgear_2", "開閉装置2", 40.0, 75.0, floor=2),
+        Equipment("battery_rack", "蓄電池", 30.0, 75.0, floor=2),
     )
 }
 HOT_SPOTS: dict[str, HotSpot] = {
     "transformer_1": HotSpot((3.5, 4.2, 0.9), 0.08),
     "transformer_2": HotSpot((7.3, 5.8, 1.5), 0.08),
     "switchboard": HotSpot((4.0, 9.3, 1.0), 0.08),
+    "switchgear_1": HotSpot((3.1, 9.3, 1.0), 0.08),
+    "switchgear_2": HotSpot((6.3, 9.3, 0.8), 0.08),
+    "battery_rack": HotSpot((4.9, 3.5, 0.9), 0.08),
 }
-_BOXES = {b.name: b for b in FLOOR1}
+_BOXES = {e.name: next(b for b in FLOORS[e.floor].boxes if b.name == e.name) for e in EQUIPMENT.values()}
+
+
+def equipment_on(floors: Iterable[int]) -> dict[str, Equipment]:
+    return {name: e for name, e in EQUIPMENT.items() if e.floor in floors}
 
 
 def _front(equipment: Equipment) -> tuple[Box, float, float]:
     """The box, the y of the face that the robot stands before, and which way that face looks (+1 or -1)."""
     box = _BOXES[equipment.name]
-    side = float(np.sign(POINTS[equipment.point].y - box.centre[1]))
+    side = float(np.sign(FLOORS[equipment.floor].points[equipment.point].y - box.centre[1]))
     return box, box.centre[1] + side * box.size[1] / 2, side
 
 
