@@ -38,6 +38,13 @@ def label(target: str) -> str:
     return (METERS.get(target) or EQUIPMENT[target]).label
 
 
+def _with_labels(findings: str) -> str:
+    """Registered names, which hold digits and mean nothing to a reader, become labels."""
+    for name in sorted([*METERS, *EQUIPMENT], key=len)[::-1]:
+        findings = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", label(name), findings)
+    return findings
+
+
 def _point(target: str) -> str:
     return (METERS.get(target) or EQUIPMENT[target]).point
 
@@ -229,6 +236,7 @@ class Toolbox:
         return [r for r in deciding(self.records).values() if r.abnormal]
 
     def _report(self, findings: str) -> dict:
+        findings = _with_labels(findings)
         problem = self._objection(findings)
         if problem:
             self._refused += 1

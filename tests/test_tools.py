@@ -97,6 +97,16 @@ def test_findings_must_name_what_is_abnormal():
     assert report(tools, "変圧器2が過熱しています")["ok"]
 
 
+def test_registered_names_in_the_findings_become_labels():
+    """The VLM wrote these in the first missions over two floors, and the report went out without its findings."""
+    tools = at(box(FakeRobot(hot=["transformer_2"])), "transformer_2")
+    tools.call("check_thermal", '{"target": "transformer_2"}')
+    assert report(tools, "transformer_2が過熱しています。transformer_1_tempは92度です。")["reason"] == "no_numbers"
+    assert report(tools, "transformer_20が過熱しています")["reason"] == "no_numbers"
+    assert report(tools, "transformer_2が過熱しています。transformer_1_tempは読取不可でした。")["ok"]
+    assert tools.findings == "変圧器2が過熱しています。変圧器1 温度計は読取不可でした。"
+
+
 def test_after_three_bad_findings_the_report_is_made_without():
     tools = box()
     assert [report(tools, "92度")["ok"] for _ in range(3)] == [False, False, True]
