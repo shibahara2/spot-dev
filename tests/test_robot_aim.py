@@ -1,0 +1,141 @@
+"""Finding a meter with the hand camera, on pictures drawn for wherever the camera really is."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from mission.robot import Frame, SpotRobot
+from nav.watch import GoResult
+from spotdemo.arm_kin import LOOK, STOW, ArmKinematics
+from spotdemo.building import FLOOR1
+from spotdemo.camera import HAND
+from spotdemo.meters import METERS, RIM, draw_dial
+from spotdemo.thermal import EQUIPMENT, overheated, thermal_image
+
+KIN = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
+METER = METERS["transformer_1_temp"]
+
+
+def base(x=3.5, y=3.2, degrees=90.0):
+    c, s = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+    return np.array([[c, -s, 0, x], [s, c, 0, y], [0, 0, 1, 0.504], [0, 0, 0, 1.0]])
+
+
+class Hand:
+    """Sees one dial at a true place, from a robot at a true place."""
+
+    fallen = False
+
+    def __init__(self, robot_at, dial_at=METER.centre):
+        self._base, self._dial, self.q, self.asked, self.stuck = robot_at, np.array(dial_at), STOW, [], False
+        self._t = 0.0
+
+    def now(self):
+        self._t += 0.5
+        return self._t
+
+    def bring(self, q):
+        self.asked.append(np.array(q))
+        if not self.stuck:
+            self.q = np.array(q)
+        return not self.stuck
+
+    def frame(self):
+        rgb, depth = Image.new("RGB", (640, 480), (56, 107, 82)), np.full((480, 640), 5.0, np.float32)
+        camera = self._base @ KIN.camera(self.q)
+        at = np.linalg.inv(camera) @ np.r_[self._dial, 1]
+        if at[0] > 0.05:
+            u, v = HAND.project(at[:3])
+            side = round(HAND.focal_px * 0.2 / at[0] / (2 * RIM))
+            rgb.paste(draw_dial(METER, 40).resize((side, side)), (round(u - side / 2), round(v - side / 2)))
+            depth[:] = at[0]
+        return Frame(self._t, np.asarray(rgb), depth, self.q)
+
+
+class Navigator:
+    def __init__(self, believed):
+        self._believed, self.went = believed, []
+
+    def body_in_building(self):
+        return self._believed
+
+    def go_to(self, point):
+        self.went.append(point)
+        return GoResult(True, None, 1.0)
+
+
+def robot(true=None, believed=None, **hand):
+    return SpotRobot(Navigator(base() if believed is None else believed), Hand(base() if true is None else true, **hand))
+
+
+@pytest.mark.parametrize("true, believed", [
+    (base(), base()),
+    (base(3.62, 3.08, 101), base(3.55, 3.12, 98)),  # arrived badly, and the localization is off, too
+    (base(3.38, 3.3, 80), base(3.45, 3.22, 84)),
+])  # fmt: skip
+def test_the_meter_is_found_and_photographed_whole(true, believed):
+    r = robot(true, believed)
+    assert r.aim(METER, 0.35) is None
+    assert r.dial_photo() is not None
+
+
+def test_a_round_thing_in_the_wrong_place_is_not_the_meter():
+    r = robot(dial_at=(3.5, 3.67, 1.2))  # half a metre in front of the cabinet
+    assert r.aim(METER, 0.35) == "not_found" and r.dial_photo() is None
+
+
+def test_a_missing_meter_is_looked_for_to_both_sides():
+    r = robot(dial_at=(9.0, 9.0, 1.2))
+    assert r.aim(METER, 0.35) == "not_found"
+    sides = [np.sign(np.round(KIN.camera(q)[1, 0], 1)) for q in r.hand.asked]
+    assert {-1, 0, 1} <= set(sides)
+
+
+def test_an_arm_that_does_not_move_is_told():
+    r = robot()
+    r.hand.stuck = True
+    assert r.aim(METER, 0.35) == "arm_failed"
+
+
+def test_it_stows_the_arm_before_walking_and_stays_when_it_cannot():
+    r = robot()
+    r.hand.q = LOOK
+    r.aim(METER, 0.35)
+    assert r.go_to("switchboard").ok and np.allclose(r.hand.asked[-1], STOW) and r.at == "switchboard"
+    r.aim(METER, 0.35)
+    r.hand.stuck = True
+    result = r.go_to("home")
+    assert (result.ok, result.reason) == (False, "arm_failed") and r.navigator.went == ["switchboard"]
+
+
+class ThermalHand(Hand):
+    """Sees a wall of 48 degrees with one hot spot, wherever it looks at transformer 2."""
+
+    blind = False
+
+    def frame(self, thermal=False):
+        camera = self._base @ KIN.camera(self.q)
+        rays = HAND.rays() @ camera[:3, :3].T
+        depth = (5.8 - camera[1, 3]) / rays[..., 1]  # the front lies in the plane y = 5.8
+        depth = np.where((depth > 0) & (depth < 5), depth, np.inf).astype(np.float32)
+        image = thermal_image(camera, FLOOR1, {"transformer_2": 92.0}, np.random.default_rng(0))
+        frame = Frame(self._t, np.zeros((480, 640, 3), np.uint8), depth, self.q, image)
+        return None if self.blind else frame
+
+
+def test_a_scan_finds_the_heat_by_the_robots_own_estimate():
+    r = SpotRobot(Navigator(base(7.03, 6.75, -88)), ThermalHand(base(7.0, 6.8, -90)))
+    scan = r.scan_thermal(EQUIPMENT["transformer_2"])
+    assert overheated(scan, EQUIPMENT["transformer_2"])
+    assert np.linalg.norm(np.subtract(scan.at, (7.3, 5.8, 1.5))) < 0.2
+    assert np.allclose(r.hand.q, STOW)
+
+
+def test_a_front_that_was_hardly_seen_gets_no_verdict():
+    r = SpotRobot(Navigator(base(7.0, 6.8, -90)), ThermalHand(base(7.0, 6.8, -90), dial_at=(0, 0, 0)))
+    r.hand.blind = True
+    assert r.scan_thermal(EQUIPMENT["transformer_2"]) == "camera_down"
+    r = SpotRobot(Navigator(base(7.0, 8.4, -90)), ThermalHand(base(7.0, 6.8, -90)))  # quite lost
+    assert r.scan_thermal(EQUIPMENT["transformer_2"]) == "not_seen"

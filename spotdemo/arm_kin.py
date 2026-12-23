@@ -5,12 +5,16 @@ from pathlib import Path
 
 import numpy as np
 
+from spotdemo.camera import CAMERA_IN_WRIST
+
 ARM_JOINTS = ("arm0_sh0", "arm0_sh1", "arm0_el0", "arm0_el1", "arm0_wr0", "arm0_wr1")
 GRIPPER_JOINT = "arm0_f1x"
 # Carrying pose: laid back over the body with the wrist folded. The folded pose Spot ships in puts the arm's weight
 # in front of the body, and the walking policy, trained without an arm, then walks 40% faster than commanded.
 STOW = np.array([0.0, -2.95, 0.10, 0.0, 1.667, 0.0])
 GRIPPER_CLOSED = 0.0
+# The hand camera at (0.35, 0, 0.70) in the base frame, looking ahead.
+LOOK = np.array([0.0, -2.716, 2.035, 0.0, 0.681, 0.0])
 
 
 def _rotation(axis: np.ndarray, angle: float) -> np.ndarray:
@@ -30,6 +34,7 @@ class ArmKinematics:
         self._axes = [np.array(j["axis"], dtype=float) for j in joints]
         self._tip = np.eye(4)
         self._tip[:3, 3] = tip
+        self._camera = np.asarray(CAMERA_IN_WRIST) - tip  # from the fingertip; both point the same way
         self.lower = np.array([j["lower"] for j in joints])
         self.upper = np.array([j["upper"] for j in joints])
 
@@ -74,3 +79,28 @@ class ArmKinematics:
         if largest > max_dq:
             dq *= max_dq / largest
         return np.clip(q + dq, self.lower, self.upper)
+
+    def camera(self, q) -> np.ndarray:
+        """Pose of the hand camera in the base frame: x is where it looks, z is up in the picture."""
+        pose = self.fk(q)
+        pose[:3, 3] += pose[:3, :3] @ self._camera
+        return pose
+
+    def look(self, position, direction, start=LOOK) -> np.ndarray | None:
+        """Joint angles that put the camera there with an upright picture; None when the arm cannot."""
+        forward = np.asarray(direction, dtype=float) / np.linalg.norm(direction)
+        left = np.cross((0.0, 0.0, 1.0), forward)
+        left /= np.linalg.norm(left)
+        wanted = np.c_[forward, left, np.cross(forward, left)]
+        q = np.asarray(start, dtype=float)
+        for _ in range(300):
+            camera, jac = self.camera(q), self.jacobian(q)
+            jac[:3] += np.cross(jac[3:].T, camera[:3, :3] @ self._camera).T  # of the camera, not the fingertip
+            off = np.asarray(position, dtype=float) - camera[:3, 3]
+            turn = 0.5 * np.cross(camera[:3, :3].T, wanted.T).sum(axis=0)
+            if np.linalg.norm(off) < 0.003 and np.linalg.norm(turn) < 0.01:
+                return q
+            dq = jac.T @ np.linalg.solve(jac @ jac.T + 0.05**2 * np.eye(6), np.r_[off, turn])
+            q = np.clip(q + dq * min(1.0, 0.05 / max(np.abs(dq).max(), 1e-9)), self.lower, self.upper)
+        close = np.linalg.norm(off) < 0.02 and np.linalg.norm(turn) < np.radians(3)
+        return q if close and np.trace(camera[:3, :3].T @ wanted) > 0 else None

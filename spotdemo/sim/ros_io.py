@@ -10,9 +10,12 @@ from isaacsim.core.simulation_manager import SimulationManager
 from nav_msgs.msg import Odometry as OdometryMsg
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Bool, String
 from tf2_msgs.msg import TFMessage
 
+from spotdemo.arm_guard import ArmGuard
+from spotdemo.arm_kin import ARM_JOINTS
 from spotdemo.pose import to_quat, to_rpy
 from spotdemo.sim.drive import Drive
 from spotdemo.sim.sensors import LIDAR_POSITION
@@ -35,6 +38,7 @@ class RosIO:
     def __init__(self, rig, seed: int) -> None:
         self._rig = rig
         self.drive = Drive(rig, seed)
+        self.arm = ArmGuard()
         self._rng = np.random.default_rng(seed + 1000)
         self._last_command: float | None = None
         self._events: list[str] = []
@@ -49,6 +53,9 @@ class RosIO:
         self._fallen = self._node.create_publisher(Bool, "robot/fallen", latched)
         self._node.create_subscription(Twist, "cmd_vel", self._on_command, 1)
         self._node.create_subscription(String, "demo/event", lambda m: self._events.append(m.data), 10)
+        self._joints = self._node.create_publisher(JointState, "joint_states", 10)
+        self._node.create_subscription(JointState, "arm/goal", self._on_arm_goal, 1)
+        self._thermal = self._node.create_publisher(Image, "hand/thermal", 1)
         self._told: bool | None = None
         fixed = _transform(self._stamp(), "base_link", "lidar", LIDAR_POSITION, (0, 0, 0, 1))
         self._tf_static.publish(TFMessage(transforms=[fixed]))
@@ -65,10 +72,20 @@ class RosIO:
         self.command_times.append(self._last_command)
         self.drive.request(message.linear.x, message.linear.y, message.angular.z)
 
+    def _on_arm_goal(self, message: JointState) -> None:
+        if tuple(message.name) == ARM_JOINTS:
+            self.arm.ask(message.position)
+
     def events(self) -> list[str]:
         """Events from the patrol since the last call, such as "leaving:transformer_1"."""
         events, self._events = self._events, []
         return events
+
+    def publish_thermal(self, image: np.ndarray) -> None:
+        message = Image(height=image.shape[0], width=image.shape[1], encoding="32FC1", step=4 * image.shape[1])
+        message.header.stamp, message.header.frame_id = self._stamp(), "hand_camera"
+        message.data = image.astype(np.float32).tobytes()
+        self._thermal.publish(message)
 
     def step(self, dt: float) -> None:
         """Call once per frame."""
@@ -77,6 +94,9 @@ class RosIO:
         if self._last_command is not None and self.now() - self._last_command > COMMAND_TIMEOUT_S:
             self.drive.request(0.0, 0.0, 0.0)  # whoever steered has gone silent
             self._last_command = None
+        angles = self._rig.arm_q()
+        self._rig.set_arm(self.arm.update(angles, self.drive.planted, self.drive.fallen, dt))
+        self.drive.hold = self.arm.busy
         self.drive.step(dt)
 
         stamp, odom = self._stamp(), self.drive.odom
@@ -100,6 +120,9 @@ class RosIO:
         q.x, q.y, q.z, q.w = heading
         v.linear.x, v.linear.y, v.angular.z = map(float, self.drive.wanted)  # the raw differences are too noisy
         self._odom.publish(message)
+        joints = JointState(name=list(ARM_JOINTS), position=angles.tolist())
+        joints.header.stamp = stamp
+        self._joints.publish(joints)
         if self.drive.fallen != self._told:
             self._told = self.drive.fallen
             self._fallen.publish(Bool(data=self._told))

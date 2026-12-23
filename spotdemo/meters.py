@@ -4,8 +4,10 @@ The VLM reads dials with a number at every tenth or so of the range reliably, an
 """
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from spotdemo.building import Triple
@@ -44,6 +46,15 @@ METERS: dict[str, Meter] = {
               0, 150, 10, 5, "A", 120, 80),
     )
 }  # fmt: skip
+
+
+def sweep(meters: dict[str, Meter], seed: int, steps: int = 8) -> Iterator[dict[str, float]]:
+    """Values to try the reading with: each part of every range once, in an order of the seed."""
+    rng = np.random.default_rng(seed)
+    orders = {name: rng.permutation(steps) for name in meters}
+    for i in range(steps):
+        yield {name: float(m.low + m.span * (0.03 + 0.94 * (orders[name][i] + rng.uniform()) / steps))
+               for name, m in meters.items()}  # fmt: skip
 
 
 def needle_angle(meter: Meter, value: float) -> float:

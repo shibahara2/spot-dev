@@ -4,9 +4,9 @@ import itertools
 import json
 import math
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
@@ -24,22 +24,14 @@ from tf2_ros import Buffer, TransformException, TransformListener
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from nav.watch import Watch, after_stop
+from nav.watch import GoResult, Watch, after_stop
 from spotdemo.building import POINTS, Pose2D
-from spotdemo.pose import to_map, to_quat
+from spotdemo.pose import to_map, to_matrix, to_quat
 
 STILL_S = 1.0  # standing this long counts as having stopped
 START_SIGMA_M, START_SIGMA_RAD = 0.4, 0.25  # how rough the pose given to start() may be
 SETTLE_S = 5.0
 ANSWER_S = 10.0  # real seconds Nav2 may take to answer; a dead one never does
-
-
-@dataclass(frozen=True)
-class GoResult:
-    ok: bool
-    # unknown_point, unreachable, timeout, fell, localization_lost, off_target, still_moving, navigation_down
-    reason: str | None
-    seconds: float
 
 
 class Navigator:
@@ -118,6 +110,19 @@ class Navigator:
         except TransformException:
             return math.inf
         return math.hypot(at.x - goal.x, at.y - goal.y)
+
+    def body_in_building(self) -> np.ndarray | None:
+        """4x4 pose of the body by the robot's own estimate, in building coordinates."""
+        end = self.now() + 0.5  # the transforms of the time in which nobody listened come first
+        while self.now() < end:
+            rclpy.spin_once(self._nav, timeout_sec=0.05)
+        try:
+            found = self._tf.lookup_transform("map", "base_link", Time()).transform
+        except TransformException:
+            return None
+        at, q = found.translation, found.rotation
+        origin = to_matrix((self.origin.x, self.origin.y, 0.0), to_quat(0, 0, self.origin.yaw))
+        return origin @ to_matrix((at.x, at.y, at.z), (q.x, q.y, q.z, q.w))
 
     def _wait_until_still(self, patience_s: float = 10.0) -> bool:
         self._still_since, end = None, self.now() + patience_s

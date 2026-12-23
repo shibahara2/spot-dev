@@ -1,7 +1,18 @@
 """When to give up on a goal. No ROS needed."""
 
+from dataclasses import dataclass
+
 MAX_SPREAD_M = 0.5
 LOST_AFTER_S = 5.0
+
+
+@dataclass(frozen=True)
+class GoResult:
+    ok: bool
+    # unknown_point, unreachable, timeout, fell, localization_lost, off_target, still_moving, navigation_down,
+    # and from the robot: arm_failed
+    reason: str | None
+    seconds: float
 
 
 class Watch:

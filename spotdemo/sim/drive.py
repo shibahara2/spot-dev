@@ -31,6 +31,7 @@ class Drive:
         self.fallen = False
         self.planted = False
         self._stance = Stance()
+        self.hold = False  # the arm is out: stand still, whoever asks
 
     def request(self, vx: float, vy: float, wz: float) -> None:
         self._request = np.array([vx, vy, wz], dtype=float)
@@ -48,7 +49,11 @@ class Drive:
         if self.fallen:
             self.wanted = np.zeros(3)
             return
+        if self.hold:
+            self._request = np.zeros(3)
         moving = bool(np.any(self._request) or np.any(self.wanted))
+        if self.hold and self.planted:
+            return  # the walking policy would step aside
         plant = self._stance.update(moving, self._rig.leg_speed(), tilt, dt)
         if plant != self.planted:
             self._rig.plant() if plant else self._rig.unplant()

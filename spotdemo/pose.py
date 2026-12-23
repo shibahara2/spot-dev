@@ -29,6 +29,19 @@ def to_quat(roll: float, pitch: float, yaw: float) -> tuple[float, float, float,
     )
 
 
+def to_matrix(position, xyzw) -> np.ndarray:
+    """4x4 pose from a position and an xyzw quaternion."""
+    x, y, z, w = xyzw
+    pose = np.eye(4)
+    pose[:3, 3] = position
+    pose[:3, :3] = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ]
+    return pose
+
+
 def flat(pos, quat) -> Pose2D:
     return Pose2D(float(pos[0]), float(pos[1]), float(to_rpy(quat)[2]))
 
