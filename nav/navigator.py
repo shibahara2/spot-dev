@@ -12,6 +12,7 @@ import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap, LoadMap
 from nav2_simple_commander.robot_navigator import BasicNavigator
@@ -38,6 +39,7 @@ RIDE_SIGMA_M, RIDE_SIGMA_RAD = 0.15, 0.10  # and the one given to use_floor()
 ROUND_S = 0.1  # the lidar goes round once in this time
 SCAN_S = 3.0  # simulated seconds without a scan
 SILENCE_S = 30.0  # real seconds
+COME_UP_S = 90.0  # real seconds for Nav2 to start
 CATCH_UP_S = 2.0  # real seconds
 MAPS = REPO / "maps"
 SETTLE_S = 5.0
@@ -116,11 +118,28 @@ class Navigator:
         while self.now() == 0:
             rclpy.spin_once(self._nav, timeout_sec=0.1)
         pose = self._stamped(to_map(believed, self.origin))
-        self._nav.setInitialPose(pose)
-        self._nav.waitUntilNav2Active()
+        end = time.monotonic() + COME_UP_S
+        self._wait_until_active("amcl", end)
+        while not self._nav.initial_pose_received:
+            if time.monotonic() > end:
+                raise RuntimeError("amcl takes no initial pose")
+            self._nav.setInitialPose(pose)
+            rclpy.spin_once(self._nav, timeout_sec=1.0)
+        self._wait_until_active("bt_navigator", end)
         # That pose came without an uncertainty, as if it were exact. Say how rough it is, and let the localization
         # settle on the lidar while the robot still stands; otherwise it would believe an error until it has walked.
         self._settle_at(pose, START_SIGMA_M, START_SIGMA_RAD)
+
+    def _wait_until_active(self, name: str, end: float) -> None:
+        """Nav2's waitUntilNav2Active() asks once and waits for ever; an answer can get lost while programs find each other."""
+        client = self._nav.create_client(GetState, f"{name}/get_state")
+        while time.monotonic() < end:
+            if client.wait_for_service(timeout_sec=1.0):
+                answer = self._answer(client.call_async(GetState.Request()))
+                if answer is not None and answer.current_state.label == "active":
+                    return
+                time.sleep(0.5)
+        raise RuntimeError(f"{name} did not become active")
 
     def _settle_at(self, pose: PoseStamped, sigma_m: float, sigma_rad: float) -> None:
         rough = PoseWithCovarianceStamped(header=pose.header)

@@ -145,7 +145,7 @@ class RosIO:
         p, q, v = message.pose.pose.position, message.pose.pose.orientation, message.twist.twist
         p.x, p.y = odom.x, odom.y
         q.x, q.y, q.z, q.w = heading
-        v.linear.x, v.linear.y, v.angular.z = map(float, self.drive.wanted)  # the raw differences are too noisy
+        v.linear.x, v.linear.y, v.angular.z = map(float, self.drive.told())  # the raw differences are too noisy
         self._odom.publish(message)
         joints = JointState(name=list(ARM_JOINTS), position=angles.tolist())
         joints.header.stamp = stamp

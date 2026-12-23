@@ -54,3 +54,27 @@ def test_a_goal_the_arm_cannot_have_is_ignored(goal):
     guard.ask(goal)
     move(guard, STOW, 0.1)
     assert not guard.busy
+
+
+def test_the_arm_gains_and_loses_speed_gently():
+    """Jerked to a stop it shakes the whole body, by a centimetre when it is stowed."""
+    guard = ArmGuard(max_speed=1.0, max_acceleration=2.0)
+    guard.ask(LOOK)
+    path = move(guard, STOW, 5.0)
+    speed = np.diff(path, axis=0) / DT
+    assert np.abs(np.diff(speed, axis=0)).max() <= 2.0 * DT + 1e-9
+    assert np.allclose(path[-1], LOOK)
+    assert np.all(path <= np.maximum(STOW, LOOK) + 1e-3) and np.all(path >= np.minimum(STOW, LOOK) - 1e-3)  # no overshoot
+
+
+def test_a_goal_that_turns_back_is_followed_within_a_hair():
+    """A push that meets the button asks for the way back at once."""
+    guard = ArmGuard()
+    q = STOW
+    for i in range(50):  # as slowly as in a push
+        guard.ask(STOW + 0.1 * DT * i)
+        q = guard.update(q, True, False, DT)
+    guard.ask(STOW)
+    path = move(guard, q, 1.0)
+    assert np.abs(path - q).max(axis=0).max() <= np.abs(q - STOW).max() + 0.003
+    assert np.allclose(path[-1], STOW)

@@ -7,14 +7,16 @@ import numpy as np
 
 from spotdemo.arm_kin import STOW
 
+MAX_ACCELERATION = 2.0  # rad/s^2 of every joint: started or stopped at once, the arm shakes the whole robot
 AWAY_RAD = 0.10  # further than this from the carrying pose, the robot must not walk
 _JOINTS = json.loads((Path(__file__).parent / "arm_chain.json").read_text())["joints"]
 LOWER, UPPER = (np.array([j[end] for j in _JOINTS]) for end in ("lower", "upper"))
 
 
 class ArmGuard:
-    def __init__(self, max_speed: float = 1.0) -> None:
-        self._max_speed = max_speed
+    def __init__(self, max_speed: float = 1.0, max_acceleration: float = MAX_ACCELERATION) -> None:
+        self._max_speed, self._max_acceleration = max_speed, max_acceleration
+        self._speed = np.zeros(len(STOW))
         self._goal, self._target, self._q = STOW.copy(), STOW.copy(), STOW.copy()
 
     def ask(self, goal) -> None:
@@ -27,8 +29,13 @@ class ArmGuard:
         """The joint targets for now, given the present angles q. The arm moves only on four planted feet."""
         self._q = np.asarray(q, dtype=float)
         if planted and not fallen:
-            most = self._max_speed * dt
-            self._target = self._target + np.clip(self._goal - self._target, -most, most)
+            left, gain = self._goal - self._target, self._max_acceleration * dt
+            stoppable = gain * (np.sqrt(0.25 + 2 * np.abs(left) / (gain * dt)) - 0.5)  # the most that still ends at the goal
+            wanted = np.sign(left) * np.minimum(np.minimum(stoppable, self._max_speed), np.abs(left) / dt)
+            self._speed = np.clip(wanted, self._speed - gain, self._speed + gain)
+            self._target = self._target + self._speed * dt
+        else:
+            self._speed = np.zeros(len(STOW))
         return self._target
 
     @property

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-ROS = """rclpy rclpy.action rclpy.parameter rclpy.qos rclpy.time geometry_msgs geometry_msgs.msg
+ROS = """lifecycle_msgs lifecycle_msgs.srv rclpy rclpy.action rclpy.parameter rclpy.qos rclpy.time geometry_msgs geometry_msgs.msg
 nav2_msgs nav2_msgs.action nav2_msgs.srv nav2_simple_commander nav2_simple_commander.robot_navigator nav_msgs nav_msgs.msg std_msgs
 std_msgs.msg std_srvs std_srvs.srv sensor_msgs sensor_msgs.msg action_msgs action_msgs.msg tf2_ros""".split()
 
@@ -157,3 +157,40 @@ def test_late_transforms_far_apart_do_not_add_up(robot):
     robot._distance_to = lambda goal: left[0] if len(left) > 1 else 0.02
     robot.wait_until_still = lambda: True
     assert robot.go_to("home").ok
+
+
+@pytest.fixture
+def starting(robot, monkeypatch):
+    """Nav2 that comes up while the robot asks: the first answers get lost."""
+    import nav.navigator as module
+
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    wall = iter(range(10**6))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(wall))
+    robot.asked, robot.lost = [], 2
+
+    def answer(future):
+        robot.asked.append(future)
+        if len(robot.asked) <= robot.lost:
+            return None
+        return types.SimpleNamespace(current_state=types.SimpleNamespace(label="active"))
+
+    robot._answer = answer
+    robot._settle_at = lambda *_: None
+    robot._nav.initial_pose_received = False
+    robot._nav.setInitialPose.side_effect = lambda pose: setattr(robot._nav, "initial_pose_received", robot._nav.setInitialPose.call_count > 2)
+    return robot
+
+
+def test_a_lost_answer_at_the_start_is_asked_for_again(starting):
+    """Nav2's own helper waits for the first one for ever: a ride stood still for half an hour."""
+    starting.start(sys.modules["nav.navigator"].Pose2D(0, 0, 0))
+    assert len(starting.asked) == 4  # two lost, then the localization and the navigation
+    assert starting._nav.initial_pose_received
+    starting._nav.waitUntilNav2Active.assert_not_called()
+
+
+def test_navigation_that_never_comes_up_ends_the_start(starting):
+    starting.lost = 10**6
+    with pytest.raises(RuntimeError, match="amcl"):
+        starting.start(sys.modules["nav.navigator"].Pose2D(0, 0, 0))

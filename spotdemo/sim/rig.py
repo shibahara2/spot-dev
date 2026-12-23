@@ -9,16 +9,18 @@ from pathlib import Path
 
 import numpy as np
 import omni.usd
-from isaacsim.core.experimental.prims import Articulation
+from isaacsim.core.experimental.prims import Articulation, RigidPrim
 from isaacsim.robot.policy.examples import RobotPolicyRunner, get_spot_spec
 from isaacsim.storage.native import get_assets_root_path
 from pxr import Gf, UsdGeom, UsdPhysics
 
 from spotdemo.arm_kin import ARM_JOINTS, GRIPPER_CLOSED, GRIPPER_JOINT, STOW
 from spotdemo.ramp import ramp
+from spotdemo.stance import room
 
 LEG_JOINTS = tuple(f"{leg}_{joint}" for joint in ("hx", "hy", "kn") for leg in ("fl", "fr", "hl", "hr"))
 LEGS = ("fl", "fr", "hl", "hr")
+FOOT_IN_SHIN = (0.0, 0.0, -0.3365)
 ARM_STIFFNESS = 400.0
 ARM_DAMPING = 40.0
 # The policy was trained on a 31.6 kg robot; the arm makes it 39.1 kg. Leg gains in the same proportion restore the
@@ -74,7 +76,7 @@ def _use_trained_leg_shapes(stage, prim_path: str) -> None:
             add(capsule, position, tilt)
         foot = UsdGeom.Sphere.Define(stage, f"{lower}/trained_foot")
         foot.GetRadiusAttr().Set(0.035)
-        add(foot, (0.0, 0.0, -0.3365))
+        add(foot, FOOT_IN_SHIN)
 
 
 FINGERTIP_RADIUS = 0.01
@@ -129,6 +131,7 @@ class SpotRig:
         self._planted = False
         self._arm_dofs: list[int] = []
         self._leg_dofs: list[int] = []
+        self._links: RigidPrim | None = None
 
     @property
     def physics_dt(self) -> float:
@@ -247,6 +250,26 @@ class SpotRig:
         """Speed of the fastest leg joint, rad/s."""
         speeds = self._runner.articulation.get_dof_velocities(dof_indices=self._leg_dofs)
         return float(np.abs(speeds.numpy()).max())
+
+    def room(self) -> float:
+        """How far the centre of mass is from the nearest edge between the feet, in metres.
+
+        A real robot knows this from its joint angles, the masses of its parts and its sense of the vertical.
+        """
+        if self._links is None:
+            names = list(self._runner.articulation.link_names)
+            self._links = RigidPrim([f"{self._prim_path}/{name}" for name in names])
+            self._shins = [names.index(f"{leg}_lleg") for leg in LEGS]
+            self._masses = self._links.get_masses().numpy().ravel()
+            self._centres = self._links.get_coms()[0].numpy().reshape(-1, 3)
+        places, turns = (x.numpy() for x in self._links.get_world_poses())
+
+        def on(points: np.ndarray) -> np.ndarray:
+            w, v = turns[:, :1], turns[:, 1:]
+            return places + points + 2 * np.cross(v, np.cross(v, points) + w * points)
+
+        feet = on(np.tile(FOOT_IN_SHIN, (len(places), 1)))[self._shins]
+        return room(feet[:, :2], np.average(on(self._centres), axis=0, weights=self._masses)[:2])
 
     def base_pose(self) -> tuple[np.ndarray, np.ndarray]:
         """World position and wxyz orientation of the base link."""
