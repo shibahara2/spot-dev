@@ -16,6 +16,7 @@ FLOOR = 1
 POINT_LABELS = {"home": "出発地点", "elevator": "エレベーター前"} | {e.point: e.label for e in EQUIPMENT.values()}
 UNREAD = ("unreadable", "disagree")  # the meter was photographed, but there is no value to rely on
 MAX_FINDINGS = 3
+NEAR = 0.05  # of the range: how far a reading may be off, requirement R5
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class Record:
     abnormal: bool
     reason: str | None
     picture: bytes | None
+    near: bool = False  # a meter below its limit, but by less than a reading may be off
 
 
 def label(target: str) -> str:
@@ -119,8 +121,9 @@ class Toolbox:
     def _return_home(self) -> dict:
         return self._go_to("home")
 
-    def _keep(self, kind: str, target: str, ok: bool, value, unit: str, limit, abnormal: bool, reason, picture) -> None:
-        self.records.append(Record(self.robot.now(), kind, target, ok, value, unit, limit, abnormal, reason, picture))
+    def _keep(self, kind: str, target: str, ok: bool, value, unit: str, limit, abnormal: bool, reason, picture,
+              near: bool = False) -> None:  # fmt: skip
+        self.records.append(Record(self.robot.now(), kind, target, ok, value, unit, limit, abnormal, reason, picture, near))
 
     def _read_meter(self, target: str) -> dict:
         meter = METERS[target]
@@ -130,13 +133,15 @@ class Toolbox:
         self._log({"event": "reading", "target": target, "answers": reading.answers, "value": reading.value})
         done = reading.ok or reading.reason in UNREAD
         value = round(reading.value, 3) if reading.ok else None
-        over = reading.ok and reading.value > meter.limit
-        self._keep("meter", target, done, value, meter.unit, meter.limit, over, reading.reason, photo)
+        over = reading.ok and value > meter.limit
+        near = reading.ok and not over and value >= meter.limit - NEAR * meter.span
+        self._keep("meter", target, done, value, meter.unit, meter.limit, over, reading.reason, photo, near)
         if not done:
             return {"ok": False, "reason": reading.reason}
         if not reading.ok:
             return {"ok": True, "readable": False, "value": None}
-        return {"ok": True, "readable": True, "value": value, "unit": meter.unit, "limit": meter.limit, "over_limit": over}
+        return {"ok": True, "readable": True, "value": value, "unit": meter.unit, "limit": meter.limit,
+                "over_limit": over, "near_limit": near}  # fmt: skip
 
     def _check_thermal(self, target: str) -> dict:
         equipment = EQUIPMENT[target]

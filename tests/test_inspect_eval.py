@@ -66,7 +66,7 @@ def flown():
              "tilt": np.zeros(n), "boxes": np.zeros((0, 7)), "wanted": np.zeros((n, 3)),
              "hot_names": np.array(["transformer_2"])}  # fmt: skip
     records = [{"t": 5.0, "kind": kind, "target": name, "ok": True, "value": value, "abnormal": name == "transformer_2",
-                "reason": None} for name, (kind, value) in TARGETS.items()]  # fmt: skip
+                "near": False, "reason": None} for name, (kind, value) in TARGETS.items()]  # fmt: skip
     return real, records
 
 

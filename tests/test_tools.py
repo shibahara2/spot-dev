@@ -38,7 +38,8 @@ def at(tools, point):
 
 def test_a_reading_is_judged_by_the_limit_of_the_meter():
     result = at(box(), "transformer_1").call("read_meter", '{"target": "transformer_1_temp"}')
-    assert result == {"ok": True, "readable": True, "value": 62.0, "unit": "°C", "limit": 80, "over_limit": False}
+    assert result == {"ok": True, "readable": True, "value": 62.0, "unit": "°C", "limit": 80, "over_limit": False,
+                      "near_limit": False}
     tools = at(box(vlm=ScriptedVlm(dials=[(91.0, "°C")])), "transformer_1")
     assert tools.call("read_meter", '{"target": "transformer_1_temp"}')["over_limit"] is True
     assert tools.records[0].abnormal
@@ -145,3 +146,12 @@ def test_a_later_failure_or_normal_value_does_not_hide_the_abnormal():
     tools.robot.hot = ()
     tools.call("check_thermal", '{"target": "transformer_2"}')
     assert [r.target for r in tools.abnormal()] == ["transformer_2"]
+
+
+@pytest.mark.parametrize("value, near, over", [(74.9, False, False), (75.0, True, False), (80.0, True, False), (80.5, False, True)])
+def test_a_reading_just_below_the_limit_is_to_be_checked(value, near, over):
+    """A reading may be off by 5 % of the range, so the limit may really be passed."""
+    tools = at(box(vlm=ScriptedVlm(dials=[(value, "°C")])), "transformer_1")
+    result = tools.call("read_meter", '{"target": "transformer_1_temp"}')
+    assert (result["near_limit"], result["over_limit"]) == (near, over)
+    assert (tools.records[0].near, tools.records[0].abnormal) == (near, over)

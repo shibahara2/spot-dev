@@ -25,7 +25,7 @@ STYLE = """body{font-family:system-ui,"Noto Sans CJK JP","Hiragino Sans",sans-se
 padding:0 1rem;color:#1c2733;background:#fff;line-height:1.7}h1{font-size:1.6rem;margin:.2rem 0}h2{font-size:1.15rem;
 margin-top:2rem}table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #d5dce3;padding:.5rem .6rem;
 text-align:left}.num{text-align:right;font-variant-numeric:tabular-nums}.bad{color:#b3261e;font-weight:700}
-.unknown{color:#8a5a00;font-weight:700}.tag{display:inline-block;background:#1c2733;color:#fff;padding:.1rem .6rem;
+.unknown,.check{color:#8a5a00;font-weight:700}.tag{display:inline-block;background:#1c2733;color:#fff;padding:.1rem .6rem;
 font-size:.85rem}.pictures{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1rem}
 figure{margin:0}img{width:100%}figcaption,.small{font-size:.85rem;color:#51606f}"""
 
@@ -38,7 +38,9 @@ def _verdict(record: Record | None) -> tuple[str, str]:
         return f"点検できず（{REASONS.get(record.reason, record.reason)}）", "unknown"
     if record.reason in UNREAD:
         return "読み取り不可", "unknown"
-    return ("異常", "bad") if record.abnormal else ("正常", "")
+    if record.abnormal:
+        return "異常", "bad"
+    return ("要確認", "check") if record.near else ("正常", "")
 
 
 def _row(kind: str, target: str, record: Record | None) -> str:
@@ -69,6 +71,7 @@ def render(records: list[Record], findings: str | None, note: str | None, calls:
     wanted = [("meter", name) for name in METERS] + [("thermal", name) for name in EQUIPMENT]
     rows = "".join(_row(*key, last.get(key)) for key in wanted)
     bad = sum(bool(last.get(k) and last[k].abnormal) for k in wanted)
+    near = sum(_verdict(last.get(k))[1] == "check" for k in wanted)
     open_ = sum(_verdict(last.get(k))[1] == "unknown" for k in wanted)
     seconds = sorted(c.seconds for c in calls if not c.error)
     speed = f"、応答時間の中央値 {seconds[len(seconds) // 2]:.1f} 秒" if seconds else ""
@@ -78,10 +81,10 @@ def render(records: list[Record], findings: str | None, note: str | None, calls:
 <html lang="ja"><head><meta charset="utf-8"><title>変電所巡視 点検報告書</title><style>{STYLE}</style></head><body>
 <span class=tag>シミュレーション</span>
 <h1>変電所巡視 点検報告書（1階）</h1>
-<p><span class='{"bad" if bad else ""}'>異常 {bad}件</span>、判定できなかった項目 {open_}件</p>
+<p><span class='{"bad" if bad else ""}'>異常 {bad}件</span>、<span class='{"check" if near else ""}'>要確認 {near}件</span>、判定できなかった項目 {open_}件</p>
 <h2>点検結果</h2>
 <table><tr><th>対象</th><th>項目</th><th class=num>値</th><th class=num>上限</th><th>判定</th></tr>{rows}</table>
-<p class=small>値と判定は測定の記録から自動で入る。上限との比較は計算で行い、VLMは使わない。熱画像は、設定した温度から作った擬似画像。</p>
+<p class=small>値と判定は測定の記録から自動で入る。「要確認」は、上限以下だが、計器の読み取り誤差（範囲の5%）を考えると超えているかもしれない値。上限との比較は計算で行い、VLMは使わない。熱画像は、設定した温度から作った擬似画像。</p>
 <h2>所見</h2>{words}
 <h2>写真</h2><div class=pictures>{_pictures(records)}</div>
 <h2>推論</h2><p>推論の場所: {escape(place)}。呼び出し {len(calls)} 回{speed}、送信 {sent:.0f} KB。</p>

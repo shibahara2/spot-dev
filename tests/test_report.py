@@ -59,3 +59,11 @@ def test_an_abnormal_value_stays_whatever_comes_later():
 def test_a_value_stays_when_a_later_reading_fails():
     html = render([meter(50.0), meter(None, reason="disagree", t=9.0)], None, None, [], "GPU")
     assert "50.0 °C" in row(html, "変圧器1 温度計")
+
+
+def test_a_value_near_the_limit_is_to_be_checked_whatever_comes_later():
+    html = render([meter(80.0, near=True), meter(70.0, t=9.0)], None, None, [], "GPU")
+    assert "要確認 1件" in html and "異常 0件" in html
+    assert "要確認" in row(html, "変圧器1 温度計") and "80.0 °C" in row(html, "変圧器1 温度計")
+    html = render([meter(80.0, near=True), meter(91.0, abnormal=True, t=9.0)], None, None, [], "GPU")
+    assert "異常 1件" in html and "要確認 0件" in html
