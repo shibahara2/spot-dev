@@ -75,7 +75,9 @@ class Lift:
         self._fits = fits or fits_from_files()
         self._end, self._track = 0.0, None
         self._before: Pose2D | None = None  # the odometry when the last scan began
-        self.rides: list[dict] = []  # what was tried: from, to, reason, begun, t, and where it believes to be
+        self._gap, self._turned_back = 0.0, []
+        # what was tried: from, to, reason, begun, t, where it believes to be, and when it turned back at the door
+        self.rides: list[dict] = []
 
     def change_floor(self, floor: int) -> str | None:
         """None when the robot stands before the elevator on that floor; otherwise the reason.
@@ -89,10 +91,11 @@ class Lift:
             return None
         self._nav.catch_up()
         here, begun = robot.floor, self._nav.now()
+        self._turned_back = []
         reason = self._change(floor)
         t, at = self._nav.now(), self._nav.pose()
         place = {"x": at.x, "y": at.y, "yaw": at.yaw} if at else {"x": None, "y": None, "yaw": None}
-        self.rides.append({"from": here, "to": floor, "reason": reason, "begun": begun, "t": t} | place)
+        self.rides.append({"from": here, "to": floor, "reason": reason, "begun": begun, "t": t, "turned_back": self._turned_back} | place)
         return reason
 
     def _change(self, floor: int) -> str | None:
@@ -127,7 +130,8 @@ class Lift:
 
     def _watch(self, watch: DoorWatch, scan: np.ndarray, odom: Pose2D) -> str:
         """What the door does by this scan."""
-        return watch.update(self._nav.now(), door_gap(scan, self._track.now(odom), self._track.now(self._before)))
+        self._gap = door_gap(scan, self._track.now(odom), self._track.now(self._before))
+        return watch.update(self._nav.now(), self._gap)
 
     def _stop(self) -> None:
         self._nav.drive(0.0, 0.0, 0.0)
@@ -201,6 +205,7 @@ class Lift:
             at = self._track.now(odom)
             state = self._watch(watch, scan, odom) if at.x < LINE_X - NOSE_M else "in"
             if state not in ("open", "in"):
+                self._turned_back.append({"t": self._nav.now(), "x": at.x, "gap_m": self._gap})
                 self._stop()
                 self._back_to_the_hall()
                 return False

@@ -190,4 +190,19 @@ def test_a_better_idea_of_the_place_is_not_a_closing_door():
     for i in range(8):
         watch.update(i * 0.1, 1.21)
     watch.seen_from_elsewhere(1.17)
-    assert watch.update(0.8, 1.14) == "open" and watch.update(0.9, 1.11) == "moving"
+    assert watch.update(0.8, 1.14) == "open" and watch.update(0.9, 1.09) == "moving"
+
+
+def test_noise_does_not_close_a_door_that_stays_open():
+    """Measured in Isaac Sim: 1.5 cm of noise, and a slow drift because the robot's idea of its place is a little off."""
+    for seed in range(200):
+        rng, watch = np.random.default_rng(seed), DoorWatch()
+        states = [watch.update(i * 0.1, 1.18 - 0.0008 * i + rng.normal(0, 0.012)) for i in range(45)]
+        assert set(states[10:]) == {"open"}, seed
+
+
+def test_through_the_noise_a_closing_door_is_noticed_within_three_scans():
+    for seed in range(200):
+        rng, watch = np.random.default_rng(seed), DoorWatch()
+        states = [watch.update(i * 0.1, 1.18 - 0.04 * max(0, i - 30) + rng.normal(0, 0.012)) for i in range(45)]
+        assert "open" not in states[33:], seed

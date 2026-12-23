@@ -119,3 +119,32 @@ def test_catching_up_brings_the_clock_to_the_present(listening):
     listening.tick(66.0)
     listening.catch_up()
     assert listening.now() == 66.0
+
+
+@pytest.mark.parametrize("codes, ok, reason", [([102, 0], True, None), ([202, 102, 0], True, None),
+                                               ([102] * 5, False, "unreachable"), ([106, 0], False, "unreachable")])  # fmt: skip
+def test_only_a_late_transform_is_tried_again(robot, codes, ok, reason):
+    """Seen in Isaac Sim with three simulators at once: the goal was aborted although the way was free."""
+    left = list(codes)
+    robot._client.wait_for_server.return_value = True
+
+    def outcome():
+        code = left.pop(0)
+        return types.SimpleNamespace(status="done" if code == 0 else "aborted", result=types.SimpleNamespace(error_code=code))
+
+    import nav.navigator as module
+
+    module.GoalStatus.STATUS_SUCCEEDED = "done"
+    handle = robot._client.send_goal_async.return_value.result.return_value
+    result = handle.get_result_async.return_value
+    result.done.return_value, seen = True, []
+
+    def get():
+        seen.append(outcome())
+        result.result = lambda: seen[-1]
+        return result
+
+    handle.get_result_async = get
+    robot.wait_until_still = lambda: True
+    arrived = robot.go_to("home")
+    assert (arrived.ok, arrived.reason) == (ok, reason)

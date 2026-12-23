@@ -3,6 +3,8 @@
 Scans are those of spotdemo.scan: 720 ranges from the robot's footprint frame. Poses are in building coordinates.
 """
 
+from collections import deque
+
 import numpy as np
 
 from spotdemo.building import Box, Pose2D
@@ -70,20 +72,23 @@ class DoorWatch:
     """Tells an open door from one that moves. Anything that gets narrower is not open, however wide it still is."""
 
     def __init__(self) -> None:
-        self._widest, self._wide_since = 0.0, None
+        self._gaps: deque[float] = deque(maxlen=10)  # of the last second. Their median, as noise makes the widest grow
+        self._wide_since: float | None = None
 
     def update(self, t: float, gap: float) -> str:
-        if gap < self._widest - SHRUNK_M or gap < OPEN_M:
-            self._widest, self._wide_since = gap, None
+        if gap < OPEN_M or (self._gaps and gap < np.median(self._gaps) - SHRUNK_M):
+            self._gaps.clear()
+            self._wide_since = None
             return "closed" if gap < SHUT_M else "moving"
-        self._widest = max(self._widest, gap)
+        self._gaps.append(gap)
         if self._wide_since is None:
             self._wide_since = t
         return "open" if t - self._wide_since >= STEADY_S else "moving"
 
     def seen_from_elsewhere(self, gap: float) -> None:
         """The same door measured again, with a better idea of where the robot is."""
-        self._widest = min(self._widest, gap)
+        self._gaps.clear()
+        self._gaps.append(gap)
 
 
 def _in_car(scan: np.ndarray, pose: Pose2D, margin: float) -> np.ndarray:

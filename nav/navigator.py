@@ -41,6 +41,7 @@ SILENCE_S = 30.0  # real seconds
 CATCH_UP_S = 2.0  # real seconds
 MAPS = REPO / "maps"
 SETTLE_S = 5.0
+TF_ERRORS, LATE_TRIES = (102, 202), 3  # of nav2_msgs FollowPath and ComputePathToPose
 ANSWER_S = 10.0  # real seconds Nav2 may take to answer; a dead one never does
 
 
@@ -236,7 +237,16 @@ class Navigator:
             return GoResult(reason is None, reason, self.now() - start)
 
     def _walk_to(self, goal: Pose2D, watch: Watch) -> str | None:
-        """One try with Nav2; returns the reason if it fails.
+        """Walk with Nav2; returns the reason if it fails. It gives up when a transform is a moment late: ask again then."""
+        for _ in range(LATE_TRIES):
+            reason = self._try_to_walk(goal, watch)
+            if reason != "transform_late":
+                return reason
+            self._look_around(0.5)
+        return "unreachable"
+
+    def _try_to_walk(self, goal: Pose2D, watch: Watch) -> str | None:
+        """One try with Nav2.
 
         BasicNavigator.goToPose and cancelTask would wait for ever for a Nav2 that has died.
         """
@@ -258,7 +268,9 @@ class Navigator:
                 return reason
         if outcome.result().status == GoalStatus.STATUS_SUCCEEDED:
             return None
-        return "fell" if self._fallen else "unreachable"
+        if self._fallen:
+            return "fell"
+        return "transform_late" if outcome.result().result.error_code in TF_ERRORS else "unreachable"
 
     def _answer(self, future):
         rclpy.spin_until_future_complete(self._nav, future, timeout_sec=ANSWER_S)

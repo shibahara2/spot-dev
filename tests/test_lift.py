@@ -144,6 +144,7 @@ def test_up_and_down_again(car_at):
     assert robot.world.moved_while_riding == 0 and robot.world.entered_while_not_open == 0
     assert robot.pressed == ["hall_1", "car_2", "hall_2", "car_1"]
     assert [(r["from"], r["to"], r["reason"]) for r in lift.rides] == [(1, 2, None), (2, 1, None)]
+    assert [r["turned_back"] for r in lift.rides] == [[], []]
     assert lift.rides[0]["begun"] < lift.rides[0]["t"] <= lift.rides[1]["begun"] and abs(lift.rides[1]["x"] - 14.6) < 0.2
 
 
