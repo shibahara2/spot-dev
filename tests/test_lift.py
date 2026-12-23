@@ -1,0 +1,250 @@
+"""change_floor against the real rules of the elevator, with a robot that is only a pose."""
+
+import numpy as np
+import pytest
+
+from mission.lift import Lift
+from nav.watch import GoResult
+from spotdemo.building import FLOORS, Box, Pose2D
+from spotdemo.elevator import CAR_WALLS, Elevator, door_box, in_doorway
+from spotdemo.floor_match import share
+from spotdemo.odometry import wrap
+from spotdemo.scan import ideal_scan
+from tests.test_floor_match import ORIGIN, RESOLUTION, drawn
+
+DT = 0.1  # one scan
+MAPS = {n: drawn(f) for n, f in FLOORS.items()}
+CRATE = Box("crate", (17.4, 5.0, 0.25), (0.5, 0.5, 0.5), (1, 1, 1))
+
+
+def fits(points, pose):
+    return {n: share(points, pose, grid, RESOLUTION, ORIGIN) for n, grid in MAPS.items()}
+
+
+class World:
+    """The elevator, and the robot's true place."""
+
+    def __init__(self, floor=1, car_at=1, dwell_s=30.0, crate=False, walk_s=10.0):
+        self.lift, self.t, self.rng = Elevator(car_at, dwell_s), 0.0, np.random.default_rng(0)
+        self.at, self.level = FLOORS[floor].points["elevator"], floor
+        self.speed, self.crate, self.walk_s = (0.0, 0.0, 0.0), crate, walk_s
+        self.moved_while_riding, self.entered_while_not_open = 0.0, 0
+
+    def in_car(self):
+        return self.at.x > 16.25
+
+    def run(self, seconds):
+        for _ in range(round(seconds / DT)):
+            before = self.at
+            vx, vy, wz = self.speed
+            c, s = np.cos(self.at.yaw), np.sin(self.at.yaw)
+            self.at = Pose2D(self.at.x + (vx * c - vy * s) * DT, self.at.y + (vx * s + vy * c) * DT, self.at.yaw + wz * DT)
+            here = self.in_car() or abs(FLOORS[self.level].z - self.lift.z) < 0.01
+            busy = here and in_doorway(self.at)
+            if busy and not in_doorway(before) and max(self.lift.opening.values()) < 1.15:
+                self.entered_while_not_open += 1
+            for _ in range(5):
+                self.lift.step(DT / 5, busy)
+            if self.in_car():
+                self.level = self.lift.floor
+                if self.lift.vz:
+                    self.moved_while_riding += abs(vx) + abs(vy) + abs(wz)
+            self.t += DT
+
+    def boxes(self):
+        car_here = self.in_car() or abs(FLOORS[self.level].z - self.lift.z) < 0.01
+        walls = [b for b in FLOORS[self.level].boxes if b.name != "elevator_door"]
+        car = [*CAR_WALLS, *([CRATE] if self.crate else [])] if car_here else []
+        width = self.lift.opening[self.level] if car_here else 0.0
+        return [*walls, door_box(width), *car]
+
+
+class FakeNavigator:
+    def __init__(self, world):
+        self.world, self.floor, self.fallen, self.told = world, world.level, False, []
+        self.believed_on = []
+
+    def now(self):
+        return self.world.t
+
+    def pose(self):
+        at = self.world.at
+        return Pose2D(at.x + 0.04, at.y - 0.03, at.yaw + 0.02)
+
+    def scan(self):
+        self.world.run(DT)
+        at = self.world.at
+        turned = 0.7  # the odometry's frame is another one
+        c, s = np.cos(turned), np.sin(turned)
+        odom = Pose2D(3 + at.x * c - at.y * s, -2 + at.x * s + at.y * c, wrap(at.yaw + turned))
+        return ideal_scan(at, self.world.boxes()) + self.world.rng.normal(0, 0.01, 720), odom
+
+    def drive(self, vx, vy, wz):
+        self.world.speed = (vx, vy, wz)
+
+    def wait_until_still(self):
+        self.world.speed = (0.0, 0.0, 0.0)
+        self.world.run(1.0)
+        return True
+
+    def use_floor(self, floor, believed):
+        self.floor = floor
+        self.believed_on.append((floor, believed, self.world.at))
+
+
+class FakeRobot:
+    def __init__(self, world, dead=()):
+        self.world, self.navigator, self.dead = world, FakeNavigator(world), set(dead)
+        self.at, self.floor, self.pressed, self.went = "elevator", world.level, [], []
+
+    def now(self):
+        return self.world.t
+
+    @property
+    def hand(self):
+        return self.navigator
+
+    def go_to(self, point):
+        self.world.speed = (0.0, 0.0, 0.0)
+        self.world.run(self.world.walk_s)
+        self.world.at, self.at = FLOORS[self.world.level].points[point], point
+        self.went.append(point)
+        return GoResult(True, None, self.world.walk_s)
+
+    def press(self, button):
+        assert self.world.speed == (0.0, 0.0, 0.0)
+        self.pressed.append(button)
+        self.world.run(8.0)
+        near = self.world.in_car() if button.startswith("car") else self.at == "elevator_call"
+        assert near and button in ("car_1", "car_2", f"hall_{self.world.level}")
+        if button in self.dead:
+            return "button_failed"
+        self.world.lift.press(button)
+        self.world.run(3.0)
+        return None
+
+
+def lift_for(robot):
+    return Lift(robot, press=robot.press, fits=fits)
+
+
+@pytest.mark.parametrize("car_at", [1, 2])
+def test_up_and_down_again(car_at):
+    robot = FakeRobot(World(car_at=car_at))
+    lift = lift_for(robot)
+    for target in (2, 1):
+        assert lift.change_floor(target) is None
+        assert (robot.floor, robot.world.level, robot.navigator.floor, robot.at) == (target, target, target, "elevator")
+        assert abs(robot.world.at.x - 14.6) < 0.15 and abs(robot.world.at.y - 5.0) < 0.15
+        _, believed, real = robot.navigator.believed_on[-1]
+        assert np.hypot(believed.x - real.x, believed.y - real.y) < 0.06
+    assert robot.world.moved_while_riding == 0 and robot.world.entered_while_not_open == 0
+    assert robot.pressed == ["hall_1", "car_2", "hall_2", "car_1"]
+    assert [(r["from"], r["to"], r["reason"]) for r in lift.rides] == [(1, 2, None), (2, 1, None)]
+    assert lift.rides[0]["begun"] < lift.rides[0]["t"] <= lift.rides[1]["begun"] and abs(lift.rides[1]["x"] - 14.6) < 0.2
+
+
+def test_being_there_already_is_nothing_to_do():
+    robot = FakeRobot(World())
+    assert lift_for(robot).change_floor(1) is None
+    assert robot.went == robot.pressed == []
+
+
+def test_it_does_not_enter_while_the_door_closes():
+    robot = FakeRobot(World(dwell_s=12.0))  # it begins to close as the robot sets off
+    robot.world.walk_s = 9.0
+    reason = lift_for(robot).change_floor(2)
+    assert robot.world.entered_while_not_open == 0
+    assert (reason is None) == (robot.world.level == 2) and (reason in (None, "door_missed"))
+    assert robot.pressed.count("hall_1") > 1
+
+
+def test_after_three_missed_doors_it_gives_up():
+    robot = FakeRobot(World(dwell_s=2.0))
+    assert lift_for(robot).change_floor(2) == "door_missed"
+    assert robot.pressed == ["hall_1"] * 3 and robot.at == "elevator" and robot.world.at.x < 15.0
+
+
+def test_a_door_that_never_opens_is_given_up():
+    robot = FakeRobot(World(car_at=2))
+    robot.world.lift.press = lambda button: None  # lit, but nothing comes
+    assert lift_for(robot).change_floor(2) == "door_missed"
+    assert robot.world.at.x < 15.0
+
+
+def test_a_box_in_the_car_keeps_it_out():
+    robot = FakeRobot(World(crate=True))
+    assert lift_for(robot).change_floor(2) == "car_blocked"
+    assert robot.at == "elevator" and robot.world.at.x < 15.0 and robot.world.speed == (0.0, 0.0, 0.0)
+
+
+def test_the_wrong_floor_is_noticed():
+    robot = FakeRobot(World())
+    real, robot.world.lift.press = robot.world.lift.press, None
+    # whatever is pressed in the car, the door closes and opens again on the same floor
+    def press(button):
+        if button == "car_2":
+            robot.world.lift._left, press.again = 1.0, True
+        else:
+            real(button)
+    robot.world.lift.press = press
+    step = robot.world.lift.step
+    def stepping(dt, busy):
+        step(dt, busy)
+        if getattr(press, "again", False) and robot.world.lift.state == "closed":
+            press.again = False
+            real("car_1")
+    robot.world.lift.step = stepping
+    assert lift_for(robot).change_floor(2) == "wrong_floor"
+    assert robot.floor is None and robot.at is None
+    assert lift_for(robot).change_floor(1) == "localization_lost"
+
+
+def test_a_failure_in_the_car_can_be_resumed():
+    robot = FakeRobot(World(), dead={"car_2"})
+    lift = lift_for(robot)
+    assert lift.change_floor(2) == "button_failed"
+    assert robot.at == "car" and robot.world.in_car() and robot.world.speed == (0.0, 0.0, 0.0)
+    robot.dead.clear()
+    assert lift.change_floor(2) is None
+    assert robot.world.level == robot.floor == 2 and robot.pressed.count("hall_1") == 1
+
+
+def test_it_can_leave_the_car_where_it_got_in():
+    robot = FakeRobot(World(), dead={"car_2"})
+    lift = lift_for(robot)
+    assert lift.change_floor(2) == "button_failed"
+    assert lift.change_floor(1) is None
+    assert robot.world.level == robot.floor == 1 and robot.at == "elevator"
+
+
+def test_a_fall_ends_it_at_once():
+    robot = FakeRobot(World())
+    run = robot.world.run
+
+    def falling(seconds):
+        run(seconds)
+        robot.navigator.fallen = robot.world.at.x > 15.5
+    robot.world.run = falling
+    assert lift_for(robot).change_floor(2) == "fell"
+    assert robot.world.speed == (0.0, 0.0, 0.0) and "car_2" not in robot.pressed
+
+
+def test_a_lidar_that_goes_silent_stops_it():
+    robot = FakeRobot(World())
+    scan = robot.navigator.scan
+    robot.navigator.scan = lambda: None if robot.world.at.x > 15.5 else scan()
+    assert lift_for(robot).change_floor(2) == "localization_lost"
+    assert robot.world.speed == (0.0, 0.0, 0.0)
+
+
+def test_a_walk_that_fails_is_told():
+    robot = FakeRobot(World())
+    robot.go_to = lambda point: GoResult(False, "unreachable", 3.0)
+    assert lift_for(robot).change_floor(2) == "unreachable"
+
+
+def test_it_ends_in_time():
+    robot = FakeRobot(World(walk_s=90.0, dwell_s=2.0))
+    assert lift_for(robot).change_floor(2) == "timeout"
+    assert robot.world.t < 420

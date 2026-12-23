@@ -4,19 +4,23 @@ import itertools
 import json
 import math
 import sys
+import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
+from nav2_msgs.srv import ClearEntireCostmap, LoadMap
 from nav2_simple_commander.robot_navigator import BasicNavigator
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool
 from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -25,18 +29,22 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from nav.watch import GoResult, Watch, after_stop
-from spotdemo.building import POINTS, Pose2D
-from spotdemo.pose import to_map, to_matrix, to_quat
+from spotdemo.building import FLOORS, Pose2D
+from spotdemo.pose import to_map, to_matrix, to_quat, to_rpy
 
 STILL_S = 1.0  # standing this long counts as having stopped
 START_SIGMA_M, START_SIGMA_RAD = 0.4, 0.25  # how rough the pose given to start() may be
+RIDE_SIGMA_M, RIDE_SIGMA_RAD = 0.15, 0.10  # and the one given to use_floor()
+SCAN_S = 3.0  # simulated seconds without a scan
+SILENCE_S = 30.0  # real seconds
+MAPS = REPO / "maps"
 SETTLE_S = 5.0
 ANSWER_S = 10.0  # real seconds Nav2 may take to answer; a dead one never does
 
 
 class Navigator:
-    def __init__(self, origin_file: Path = REPO / "maps/floor1_origin.json") -> None:
-        self.origin = Pose2D(**json.loads(Path(origin_file).read_text()))
+    def __init__(self) -> None:
+        self.floor, self.origin = 1, self._origin(1)
         self._nav = BasicNavigator("spot_navigator")
         self._nav.set_parameters([Parameter("use_sim_time", value=True)])
         self._fallen, self._spread, self._still_since = False, 0.0, None
@@ -49,6 +57,18 @@ class Navigator:
         self._nav.create_subscription(Bool, "robot/fallen", self._on_fallen, latched)
         self._nav.create_subscription(PoseWithCovarianceStamped, "amcl_pose", self._on_estimate, latched)
         self._nav.create_subscription(Odometry, "odom", self._on_odom, 10)
+        self._odoms: deque[tuple[float, Pose2D]] = deque(maxlen=100)
+        self._scan: tuple[float, np.ndarray] | None = None
+        self._nav.create_subscription(LaserScan, "scan", self._on_scan, 1)
+        self._steer = self._nav.create_publisher(Twist, "cmd_vel", 1)
+        self._load = self._nav.create_client(LoadMap, "map_server/load_map")
+        self._clear = [self._nav.create_client(ClearEntireCostmap, f"{which}_costmap/clear_entirely_{which}_costmap")
+                       for which in ("global", "local")]  # fmt: skip
+
+    @staticmethod
+    def _origin(floor: int) -> Pose2D:
+        """Where the map of this floor has its zero, in the building."""
+        return Pose2D(**json.loads((MAPS / f"floor{floor}_origin.json").read_text()))
 
     @property
     def node(self) -> BasicNavigator:
@@ -63,7 +83,17 @@ class Navigator:
     def _on_estimate(self, msg: PoseWithCovarianceStamped) -> None:
         self._spread = math.sqrt(max(msg.pose.covariance[0] + msg.pose.covariance[7], 0.0))
 
+    @property
+    def fallen(self) -> bool:
+        return self._fallen
+
+    def _on_scan(self, msg: LaserScan) -> None:
+        self._scan = (Time.from_msg(msg.header.stamp).nanoseconds / 1e9, np.array(msg.ranges, dtype=float))
+
     def _on_odom(self, msg: Odometry) -> None:
+        at, q = msg.pose.pose.position, msg.pose.pose.orientation
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds / 1e9
+        self._odoms.append((stamp, Pose2D(at.x, at.y, to_rpy((q.w, q.x, q.y, q.z))[2])))
         v = msg.twist.twist
         if v.linear.x or v.linear.y or v.angular.z:
             self._still_since = None
@@ -87,12 +117,52 @@ class Navigator:
         self._nav.waitUntilNav2Active()
         # That pose came without an uncertainty, as if it were exact. Say how rough it is, and let the localization
         # settle on the lidar while the robot still stands; otherwise it would believe an error until it has walked.
+        self._settle_at(pose, START_SIGMA_M, START_SIGMA_RAD)
+
+    def _settle_at(self, pose: PoseStamped, sigma_m: float, sigma_rad: float) -> None:
         rough = PoseWithCovarianceStamped(header=pose.header)
         rough.pose.pose = pose.pose
-        for i, sigma in ((0, START_SIGMA_M), (7, START_SIGMA_M), (35, START_SIGMA_RAD)):
+        for i, sigma in ((0, sigma_m), (7, sigma_m), (35, sigma_rad)):
             rough.pose.covariance[i] = sigma**2
         self._initial.publish(rough)
         self._look_around(SETTLE_S)
+
+    def use_floor(self, floor: int, believed: Pose2D) -> str | None:
+        """Change to the map of another floor, on which the robot stands about here (building coordinates)."""
+        request = LoadMap.Request(map_url=str(MAPS / f"floor{floor}.yaml"))
+        if not self._load.wait_for_service(timeout_sec=ANSWER_S):
+            return "navigation_down"
+        loaded = self._answer(self._load.call_async(request))
+        if loaded is None or loaded.result != LoadMap.Response.RESULT_SUCCESS:
+            return "navigation_down"
+        self.floor, self.origin = floor, self._origin(floor)
+        self._settle_at(self._stamped(to_map(believed, self.origin)), RIDE_SIGMA_M, RIDE_SIGMA_RAD)
+        for clear in self._clear:  # what they remember is from the other floor and from the car
+            if not clear.wait_for_service(timeout_sec=ANSWER_S) or self._answer(clear.call_async(ClearEntireCostmap.Request())) is None:
+                return "navigation_down"
+        self._look_around(1.0)
+        return None
+
+    def pose(self) -> Pose2D | None:
+        """Where the robot believes to be, in the building."""
+        body = self.body_in_building()
+        return None if body is None else Pose2D(float(body[0, 3]), float(body[1, 3]), math.atan2(body[1, 0], body[0, 0]))
+
+    def scan(self) -> tuple[np.ndarray, Pose2D] | None:
+        """The next flat scan, and the odometry of its moment; None when the lidar is silent."""
+        self._scan, begun, wall = None, self.now(), time.monotonic()
+        while self._scan is None or not self._odoms:
+            if self.now() - begun > SCAN_S or time.monotonic() - wall > SILENCE_S:
+                return None
+            rclpy.spin_once(self._nav, timeout_sec=0.05)
+        t, ranges = self._scan
+        return ranges, min(self._odoms, key=lambda o: abs(o[0] - t))[1]
+
+    def drive(self, vx: float, vy: float, wz: float) -> None:
+        """Steer directly. The simulator stops the robot 0.4 s after the last command; Nav2 must have no goal."""
+        command = Twist()
+        command.linear.x, command.linear.y, command.angular.z = map(float, (vx, vy, wz))
+        self._steer.publish(command)
 
     def _look_around(self, seconds: float) -> None:
         """Let the localization use the lidar although the robot does not move."""
@@ -124,7 +194,7 @@ class Navigator:
         origin = to_matrix((self.origin.x, self.origin.y, 0.0), to_quat(0, 0, self.origin.yaw))
         return origin @ to_matrix((at.x, at.y, at.z), (q.x, q.y, q.z, q.w))
 
-    def _wait_until_still(self, patience_s: float = 10.0) -> bool:
+    def wait_until_still(self, patience_s: float = 10.0) -> bool:
         self._still_since, end = None, self.now() + patience_s
         while self.now() < end and not self._fallen:
             if self._still_since is not None and self.now() - self._still_since >= STILL_S:
@@ -135,12 +205,13 @@ class Navigator:
     def go_to(self, point: str, timeout_s: float = 180.0) -> GoResult:
         """Walk to a registered point on this floor. ok means that the robot stands there, on its feet."""
         start = self.now()
-        if point not in POINTS:
+        points = FLOORS[self.floor].points
+        if point not in points:
             return GoResult(False, "unknown_point", 0.0)
-        goal, watch = to_map(POINTS[point], self.origin), Watch(start, timeout_s)
+        goal, watch = to_map(points[point], self.origin), Watch(start, timeout_s)
         for attempt in itertools.count(1):
             reason = self._walk_to(goal, watch)
-            still = self._wait_until_still()
+            still = self.wait_until_still()
             if reason is None:
                 self._look_around(1.0)
                 reason = "fell" if self._fallen else None if still else "still_moving"  # it may fall while stopping
