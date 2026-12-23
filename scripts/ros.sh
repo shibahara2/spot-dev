@@ -11,4 +11,4 @@ fi
 exec docker run --rm --init "${extra[@]}" --net=host --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}" -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e PYTHONUNBUFFERED=1 \
   -e PYTHONDONTWRITEBYTECODE=1 -e FASTRTPS_DEFAULT_PROFILES_FILE=/workspace/config/fastdds.xml \
-  -v "$repo:/workspace" spotdemo-ros "$@"
+  -e VLM_URL -e VLM_MODEL -e VLM_API_KEY -e VLM_PLACE -v "$repo:/workspace" spotdemo-ros "$@"
