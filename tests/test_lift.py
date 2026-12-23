@@ -339,3 +339,18 @@ def test_an_elevator_whose_car_never_comes_is_given_up():
     robot.world.boxes = lambda: [*shell, door_box(1.2)]
     assert lift_for(robot).change_floor(2) == "door_missed"
     assert robot.at == "elevator" and robot.world.at.x < 15.0
+
+
+def test_the_lift_tells_its_steps_in_order():
+    robot, steps = FakeRobot(World(), dead={"car_2"}), []
+    lift = Lift(robot, press=robot.press, fits=fits, on_step=steps.append)
+    assert lift.change_floor(2) == "button_failed" and steps == ["call", "board", "choose"]
+    robot.dead.clear()
+    steps.clear()  # it goes on from the car
+    assert lift.change_floor(2) is None and steps == ["choose", "ride", "leave"]
+
+
+def test_a_second_call_is_told_again():
+    robot, steps = FakeRobot(World(dwell_s=1.0)), []
+    Lift(robot, press=robot.press, fits=fits, on_step=steps.append).change_floor(2)
+    assert steps[:4] == ["call", "board", "call", "board"]

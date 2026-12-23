@@ -67,9 +67,14 @@ class _Track:
 
 
 class Lift:
-    """robot is a SpotRobot. press(button, at) returns why the lamp did not come on, or None; see press_button."""
+    """robot is a SpotRobot. press(button, at) returns why the lamp did not come on, or None; see press_button.
 
-    def __init__(self, robot, press: Callable[[str, Pose2D | None], str | None] | None = None, fits=None) -> None:
+    on_step is told what begins: call, board, choose, ride, leave.
+    """
+
+    def __init__(self, robot, press: Callable[[str, Pose2D | None], str | None] | None = None, fits=None,
+                 on_step: Callable[[str], None] = lambda step: None) -> None:  # fmt: skip
+        self._on_step = on_step
         self._robot, self._nav = robot, robot.navigator
         self._press = press or (lambda button, at: press_button(robot, button, at))
         self._fits = fits or fits_from_files()
@@ -182,8 +187,10 @@ class Lift:
 
     def _board(self) -> None:
         for _ in range(TRIES):
+            self._on_step("call")
             self._go("elevator_call")
             self._push(f"hall_{self._robot.floor}")
+            self._on_step("board")
             self._go("elevator")
             self._follow_here()
             watch = DoorWatch()
@@ -271,8 +278,10 @@ class Lift:
 
     def _ride(self, floor: int) -> None:
         """Nothing here tells the robot to move: it stands from the push until the door is open."""
+        self._on_step("choose")
         self._stand_in_the_middle()
         self._push(f"car_{floor}")
+        self._on_step("ride")
         if self._arrived(floor):
             return
         self._push(f"car_{floor}")  # it may have been there before anybody looked; then this opens the door again
@@ -301,6 +310,7 @@ class Lift:
         return max(fits, key=fits.get)
 
     def _get_out(self, floor: int) -> None:
+        self._on_step("leave")
         for _ in range(TRIES):
             self._stand_in_the_middle()
             scan, odom = self._look()

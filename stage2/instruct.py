@@ -37,7 +37,10 @@ def main() -> int:
 
     client = VlmClient.from_env(on_call=on_call)
     robot, floors = start_robot(), tuple(args.floors)
-    toolbox = Toolbox(robot, client, log, floors, Lift(robot) if len(floors) > 1 else None)
+    lift = None
+    if len(floors) > 1:
+        lift = Lift(robot, on_step=lambda step: log({"event": "step", "step": step, "t": robot.now()}))
+    toolbox = Toolbox(robot, client, log, floors, lift)
     try:
         run(args.say, client, toolbox, log)
     finally:
