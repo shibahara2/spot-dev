@@ -56,7 +56,7 @@ from spotdemo.sim.building import add_box, build
 from spotdemo.sim.elevator import HandForce, SimElevator, build_floors
 from spotdemo.sim.meters import Dials
 from spotdemo.sim.rig import SpotRig
-from spotdemo.sim.sensors import attach_sensors
+from spotdemo.sim.sensors import PhotoCamera, attach_sensors
 from spotdemo.sim.world import FRAME_DT, World
 from spotdemo.thermal import equipment_on, thermal_image
 from stage1.drive_map import Operator
@@ -96,6 +96,7 @@ def main() -> int:
     if lift:
         force = HandForce(rig.wrist_link_path)
     keep = attach_sensors(rig, camera=args.camera)  # noqa: F841 - the publishers stop when these are collected
+    photos = PhotoCamera(rig) if args.camera else None
     from spotdemo.sim.ros_io import RosIO  # needs the ROS bridge that attach_sensors enables
 
     world.play()
@@ -160,7 +161,11 @@ def main() -> int:
         if not args.headless:  # follow the robot, steeply enough to see it behind walls and equipment
             eye, target = [pose.x - 1.6, pose.y - 1.6, 6.5 + ground], [pose.x, pose.y, 0.4 + ground]
             ViewportManager.set_camera_view("/OmniverseKit_Persp", eye=eye, target=target)
+        if photos and io.photo_wanted():
+            photos.take()
         world.frame()
+        if photos and (picture := photos.step()):
+            io.publish_photo(picture)
         pos, quat = rig.base_pose()
         rpy = to_rpy(quat)
         shown.append(list(dials.values().values()))

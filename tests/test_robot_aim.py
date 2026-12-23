@@ -6,11 +6,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from mission.robot import Frame, SpotRobot, inspect_meter
+from mission.robot import STANDS_M, Frame, SpotRobot, inspect_meter
 from nav.watch import GoResult
 from spotdemo.arm_kin import LOOK, STOW, ArmKinematics
 from spotdemo.building import FLOOR1
-from spotdemo.camera import HAND
+from spotdemo.camera import HAND, PHOTO
+from spotdemo.gaze import view
 from spotdemo.meters import METERS, RIM, draw_dial
 from spotdemo.thermal import EQUIPMENT, overheated, thermal_image
 from tests.fakes import ScriptedVlm
@@ -27,7 +28,7 @@ def base(x=3.5, y=3.2, degrees=90.0):
 class Hand:
     """Sees one dial at a true place, from a robot at a true place."""
 
-    fallen = False
+    fallen, no_photo, photos, sag = False, False, 0, 0.0
 
     def __init__(self, robot_at, dial_at=METER.centre):
         self._base, self._dial, self.q, self.asked, self.stuck = robot_at, np.array(dial_at), STOW, [], False
@@ -40,19 +41,25 @@ class Hand:
     def bring(self, q):
         self.asked.append(np.array(q))
         if not self.stuck:
-            self.q = np.array(q)
+            self.q = np.array(q) + (0, 0, self.sag, 0, 0, 0)
         return not self.stuck
 
-    def frame(self):
-        rgb, depth = Image.new("RGB", (640, 480), (56, 107, 82)), np.full((480, 640), 5.0, np.float32)
-        camera = self._base @ KIN.camera(self.q)
-        at = np.linalg.inv(camera) @ np.r_[self._dial, 1]
+    def _picture(self, lens):
+        rgb = Image.new("RGB", (lens.width, lens.height), (56, 107, 82))
+        at = np.linalg.inv(self._base @ KIN.camera(self.q)) @ np.r_[self._dial, 1]
         if at[0] > 0.05:
-            u, v = HAND.project(at[:3])
-            side = round(HAND.focal_px * 0.2 / at[0] / (2 * RIM))
+            u, v = lens.project(at[:3])
+            side = round(lens.focal_px * 0.2 / at[0] / (2 * RIM))
             rgb.paste(draw_dial(METER, 40).resize((side, side)), (round(u - side / 2), round(v - side / 2)))
-            depth[:] = at[0]
-        return Frame(self._t, np.asarray(rgb), depth, self.q)
+        return np.asarray(rgb), at[0]
+
+    def frame(self):
+        rgb, ahead = self._picture(HAND)
+        return Frame(self._t, rgb, np.full((480, 640), ahead if ahead > 0.05 else 5.0, np.float32), self.q)
+
+    def photo(self):
+        self.photos += 1
+        return None if self.no_photo else (self._picture(PHOTO)[0], self.q)
 
 
 class Navigator:
@@ -77,9 +84,39 @@ def robot(true=None, believed=None, **hand):
     (base(3.38, 3.3, 80), base(3.45, 3.22, 84)),
 ])  # fmt: skip
 def test_the_meter_is_found_and_photographed_whole(true, believed):
-    r = robot(true, believed)
-    assert r.aim(METER, 0.35) is None
-    assert r.dial_photo() is not None
+    for stand in STANDS_M:
+        r = robot(true, believed)
+        assert r.aim(METER, stand) is None
+        assert r.dial_photo() is not None
+
+
+@pytest.mark.parametrize("sag", [0.035, 0.05])
+def test_an_arm_that_sags_still_puts_the_whole_dial_in_the_photo(sag):
+    """In the simulator the dial appears 3 cm above the middle; from the nearer stand that cut it off."""
+
+    def aside(r):
+        return (np.linalg.inv(r.hand._base @ KIN.camera(r.hand.q)) @ np.r_[METER.centre, 1])[1:3]
+
+    for stand in STANDS_M:
+        r = robot()
+        r.hand.sag = sag
+        r.bring(*view((np.linalg.inv(base()) @ np.r_[METER.centre, 1])[:3], (-1, 0, 0), stand))
+        assert 0.025 < aside(r)[1] < 0.05  # it does sag as much as in the simulator, or more
+        assert r.aim(METER, stand) is None and np.hypot(*aside(r)) < 0.015
+        assert r.dial_photo() is not None
+
+
+def test_a_reading_uses_two_different_full_hd_photos():
+    r, vlm = robot(), ScriptedVlm(dials=[(40, "°C"), (40, "°C")])
+    reading, _ = inspect_meter(r, vlm, METER)
+    assert reading.value == 40 and r.hand.photos == 2
+
+
+def test_no_photo_gives_no_value():
+    r = robot()
+    r.hand.no_photo = True
+    reading, photo = inspect_meter(r, ScriptedVlm(), METER)
+    assert (reading.ok, reading.value, photo) == (False, None, None) and reading.reason
 
 
 def test_a_round_thing_in_the_wrong_place_is_not_the_meter():

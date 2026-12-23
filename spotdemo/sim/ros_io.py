@@ -10,8 +10,8 @@ from isaacsim.core.simulation_manager import SimulationManager
 from nav_msgs.msg import Odometry as OdometryMsg
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
-from sensor_msgs.msg import Image, JointState
-from std_msgs.msg import Bool, Float32, String
+from sensor_msgs.msg import CompressedImage, Image, JointState
+from std_msgs.msg import Bool, Empty, Float32, String
 from tf2_msgs.msg import TFMessage
 
 from spotdemo.arm_guard import ArmGuard
@@ -60,6 +60,9 @@ class RosIO:
         self._node.create_subscription(JointState, "arm/goal", self._on_arm_goal, 1)
         self._push = self._node.create_publisher(Float32, "hand/force", 10) if force else None
         self._thermal = self._node.create_publisher(Image, "hand/thermal", 1)
+        self._photo = self._node.create_publisher(CompressedImage, "hand/photo", 1)
+        self._node.create_subscription(Empty, "hand/photo/request", self._on_photo_request, 1)
+        self._photo_wanted = False
         self._told: bool | None = None
         fixed = _transform(self._stamp(), "base_link", "lidar", LIDAR_POSITION, (0, 0, 0, 1))
         self._tf_static.publish(TFMessage(transforms=[fixed]))
@@ -79,6 +82,19 @@ class RosIO:
     def _on_arm_goal(self, message: JointState) -> None:
         if tuple(message.name) == ARM_JOINTS:
             self.arm.ask(message.position)
+
+    def _on_photo_request(self, _message: Empty) -> None:
+        self._photo_wanted = True
+
+    def photo_wanted(self) -> bool:
+        """True once for every request."""
+        wanted, self._photo_wanted = self._photo_wanted, False
+        return wanted
+
+    def publish_photo(self, jpeg: bytes) -> None:
+        message = CompressedImage(format="jpeg", data=jpeg)
+        message.header.stamp, message.header.frame_id = self._stamp(), "hand_camera"
+        self._photo.publish(message)
 
     def events(self) -> list[str]:
         """Events from the patrol since the last call, such as "leaving:transformer_1"."""

@@ -1,12 +1,14 @@
 """Spot's arm and hand camera over ROS 2. Runs in the ROS container."""
 
+import io
 import time
 
 import numpy as np
 import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from sensor_msgs.msg import CameraInfo, Image, JointState
-from std_msgs.msg import Bool, Float32
+from PIL import Image as Picture
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
+from std_msgs.msg import Bool, Empty, Float32
 
 from mission.robot import Frame
 from spotdemo.arm_guard import LOWER, UPPER
@@ -41,6 +43,9 @@ class Hand:
         self.node.create_subscription(CameraInfo, "hand/camera_info", self._on_info, 1)
         self._push = 0.0
         self.node.create_subscription(Float32, "hand/force", self._on_force, 1)
+        self._photo: tuple[float, bytes] = (0.0, b"")
+        self._ask_photo = self.node.create_publisher(Empty, "hand/photo/request", 1)
+        self.node.create_subscription(CompressedImage, "hand/photo", self._on_photo, 1)
         for kind in ("rgb", "depth", "thermal"):
             self.node.create_subscription(Image, f"hand/{kind}", lambda m, kind=kind: self._on_image(kind, m), 1)
 
@@ -56,6 +61,9 @@ class Hand:
 
     def _on_force(self, message: Float32) -> None:
         self._push = message.data
+
+    def _on_photo(self, message: CompressedImage) -> None:
+        self._photo = (_seconds(message.header.stamp), bytes(message.data))
 
     def _on_image(self, kind: str, message: Image) -> None:
         self._latest[kind] = (_seconds(message.header.stamp), message)
@@ -147,3 +155,15 @@ class Hand:
             colour = colour[..., ::-1]
         metres, heat = (_floats(m) for m in (depth, self._latest["thermal"][1] if thermal else None))
         return Frame(t, np.ascontiguousarray(colour), metres, self._q, heat)
+
+    def photo(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """One Full HD picture taken after this call, and the joint angles at that time.
+
+        The camera sends these only on request: all the time they would fill the link to the robot.
+        """
+        self._refresh()
+        since = self._t
+        self._ask_photo.publish(Empty())
+        if not self._until(lambda: self._photo[0] > since, FRAME_S):
+            return None
+        return np.asarray(Picture.open(io.BytesIO(self._photo[1])).convert("RGB")), self._q

@@ -1,24 +1,28 @@
 """Lidar and hand camera on Spot, published to ROS 2. Import only after SimulationApp has started."""
 
+import io
+
 import isaacsim.core.experimental.utils.app as app_utils
 import numpy as np
 import omni.graph.core as og
+import omni.replicator.core as rep
 import omni.usd
 import usdrt.Sdf
 from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
+from PIL import Image
 from pxr import Gf, Sdf, UsdGeom
 
-from spotdemo.camera import CAMERA_IN_WRIST, HAND
+from spotdemo.camera import CAMERA_IN_WRIST, HAND, PHOTO
 
 LIDAR_POSITION = (-0.25, 0.14, 0.42)  # base link frame, beside and above the carried arm
 SENSOR_HZ = 10.0
 LIDAR_VARIANT = "OS1_REV6_32ch10hz1024res"  # an Ouster OS1 with 32 beams
 
 
-def _hand_camera(path: str) -> None:
+def _hand_camera(path: str, lens=HAND) -> None:
     camera = UsdGeom.Camera.Define(omni.usd.get_context().get_stage(), path)
     camera.GetHorizontalApertureAttr().Set(20.955)
-    camera.GetVerticalApertureAttr().Set(20.955 * HAND.height / HAND.width)
+    camera.GetVerticalApertureAttr().Set(20.955 * lens.height / lens.width)
     camera.GetFocalLengthAttr().Set(18.0)  # about 60 degrees across
     camera.GetClippingRangeAttr().Set(Gf.Vec2f(0.05, 100.0))
     # USD cameras look along -Z with +Y up; the wrist points along +X with +Z up. Rows are the camera's axes.
@@ -93,3 +97,41 @@ def attach_sensors(rig, camera: bool = True) -> list:
         },
     )
     return [lidar, sensor]
+
+
+class PhotoCamera:
+    """The hand camera's Full HD pictures. It renders only while one is being taken."""
+
+    FRAMES = 8  # until the picture is sharp
+
+    def __init__(self, rig) -> None:
+        path = f"{rig.wrist_link_path}/photo_camera"
+        _hand_camera(path, PHOTO)
+        self._product = rep.create.render_product(path, (PHOTO.width, PHOTO.height))
+        self._rgb = rep.AnnotatorRegistry.get_annotator("rgb")
+        self._rgb.attach([self._product])
+        self._left = 0
+        self._render(False)
+
+    def _render(self, on: bool) -> None:
+        self._product.hydra_texture.set_updates_enabled(on)
+
+    def take(self) -> None:
+        """Begin a picture; one that is being taken begins anew."""
+        self._left = self.FRAMES
+        self._render(True)
+
+    def step(self) -> bytes | None:
+        """Call once after every frame. Returns the picture as a JPEG when it is ready."""
+        if not self._left:
+            return None
+        self._left -= 1
+        if self._left:
+            return None
+        rgb = np.asarray(self._rgb.get_data())[..., :3].astype(np.uint8)
+        self._render(False)
+        if not rgb.size:
+            return None
+        out = io.BytesIO()
+        Image.fromarray(rgb).save(out, "JPEG", quality=95)
+        return out.getvalue()

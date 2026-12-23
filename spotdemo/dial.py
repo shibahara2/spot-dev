@@ -36,7 +36,7 @@ def find_dial(rgb: np.ndarray, near: tuple[float, float], radius_px: float) -> D
     return min(found, key=lambda d: np.hypot(d.u - near[0], d.v - near[1]), default=None)
 
 
-def crop_dial(rgb: np.ndarray, dial: Dial, size: int = 512) -> bytes | None:
+def crop_dial(rgb: np.ndarray, dial: Dial, size: int = 1024) -> bytes | None:
     """The dial as a square PNG; None when it is not wholly in the picture."""
     height, width = rgb.shape[:2]
     if min(dial.u, dial.v, width - dial.u, height - dial.v) < dial.radius_px:

@@ -40,9 +40,9 @@ def test_blank_picture():
 
 def test_the_crop_shows_the_whole_dial():
     crop = np.asarray(Image.open(io.BytesIO(crop_dial(scene(350, 220), Dial(350, 220, 100)))))
-    assert crop.shape == (512, 512, 3)
+    assert crop.shape == (1024, 1024, 3)
     dark = np.nonzero((crop < 60).all(-1))
-    assert 10 < dark[1].min() < 40 and 472 < dark[1].max() < 502  # the rim, with a little around it
+    assert 20 < dark[1].min() < 80 and 944 < dark[1].max() < 1004  # the rim, with a little around it
 
 
 def test_a_dial_cut_by_the_edge_is_not_cropped():

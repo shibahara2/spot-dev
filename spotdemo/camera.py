@@ -30,3 +30,4 @@ class Camera:
 
 
 HAND = Camera(640, 480, 549.7)  # 18 mm lens on a 20.955 mm wide sensor
+PHOTO = Camera(1920, 1080, 1649.1)  # the same camera, for single pictures: as wide, but less high

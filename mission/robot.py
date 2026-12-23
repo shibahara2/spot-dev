@@ -13,7 +13,7 @@ from PIL import Image
 
 from nav.watch import GoResult
 from spotdemo.arm_kin import STOW, ArmKinematics
-from spotdemo.camera import HAND
+from spotdemo.camera import HAND, PHOTO
 from spotdemo.dial import Dial, crop_dial, find_dial
 from spotdemo.gaze import view
 from spotdemo.meters import DIAL_M, METERS, Meter
@@ -33,8 +33,9 @@ from vlm.reader import Reading, read_meter
 SAME_PLACE_M = 0.30  # a round thing further than this from the registered place is something else
 PANS_DEG = (0.0, 25.0, -25.0)
 AIM_S = 60.0
+CENTRED_M = 0.01  # the dial is in the middle of the picture when it is no further aside
 SCAN_S = 90.0
-STANDS_M = (0.35, 0.28)  # first, and once more from closer
+STANDS_M = (0.45, 0.40)  # first, and once more from closer; nearer the dial would not fit the photo
 
 
 @dataclass(frozen=True)
@@ -135,22 +136,47 @@ class SpotRobot:
                     return closer
                 if closer is not None:
                     self._dial = closer[1]
-                    return None
+                    return self._centre(*view(found[1], normal, stand_m))
             if self.now() > end:
                 return "timeout"
         return "not_found"
+
+    def _centre(self, position, direction) -> str | None:
+        """The outstretched arm sags: move the camera by what the dial is still aside, or the photo may cut it off."""
+        camera = self.kin.camera(self._seen_from)
+        aside = (np.linalg.inv(camera) @ np.r_[self._dial, 1])[:3] * (0, 1, 1)
+        moved = position + camera[:3, :3] @ aside
+        if np.linalg.norm(aside) < CENTRED_M or self.kin.look(moved, direction) is None:
+            return None
+        better = self._look(moved, direction, self._dial)
+        if isinstance(better, str):
+            return better
+        self._dial = better[1] if better else self._dial
+        return None
 
     def _look(self, position, direction, expected) -> tuple[Dial, np.ndarray] | str | None:
         if not self.bring(position, direction):
             return "fell" if self.hand.fallen else "arm_failed"
         frame = self.hand.frame()
-        return "camera_down" if frame is None else self._find(frame, expected)
+        if frame is None:
+            return "camera_down"
+        self._seen_from = frame.q
+        return self._find(frame, expected)
 
     def dial_photo(self) -> bytes | None:
-        """A new photo of the dial that aim() found, cut out."""
-        frame = self.hand.frame() if self._dial is not None else None
-        found = self._find(frame, self._dial) if frame is not None else None
-        return crop_dial(frame.rgb, found[0]) if found else None
+        """A new Full HD photo of the dial that aim() found, cut out."""
+        taken = self.hand.photo() if self._dial is not None else None
+        if taken is None:
+            return None
+        rgb, q = taken
+        ahead = (np.linalg.inv(self.kin.camera(q)) @ np.r_[self._dial, 1])[:3]
+        if ahead[0] < 0.1:
+            return None
+        (u, v), radius = PHOTO.project(ahead), PHOTO.focal_px * DIAL_M / 2 / ahead[0]
+        dial = find_dial(rgb, (u, v), radius)
+        if dial is None or np.hypot(dial.u - u, dial.v - v) > radius:
+            return None
+        return crop_dial(rgb, dial)
 
     def scan_thermal(self, equipment: Equipment) -> Scan | str:
         """Look over the front of the equipment with the thermal camera, or say why there is no verdict."""
