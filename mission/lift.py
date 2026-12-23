@@ -188,6 +188,8 @@ class Lift:
             self._follow_here()
             watch = DoorWatch()
             while self._wait_for("open", watch):
+                if not self._car_is_there():
+                    break
                 if self._enter(watch):
                     self._stand_in_the_middle()
                     return
@@ -202,6 +204,12 @@ class Lift:
             state = self._watch(watch, scan, odom)
             if state != "moving":
                 return state == "open"
+
+    def _car_is_there(self) -> bool:
+        """Whether anything at all is behind the open door."""
+        scan, odom = self._look()
+        at = self._track.now(odom)
+        return self._place(scan, odom) is not None or not car_is_free(scan, at)
 
     def _enter(self, watch: DoorWatch) -> bool:
         """Walk into the car. False: the door moved before the robot was in the doorway, and it has gone back."""
@@ -265,11 +273,32 @@ class Lift:
         """Nothing here tells the robot to move: it stands from the push until the door is open."""
         self._stand_in_the_middle()
         self._push(f"car_{floor}")
-        watch = DoorWatch()
-        if floor != self._robot.floor and not self._wait_for("closed", watch):
+        if self._arrived(floor):
+            return
+        self._push(f"car_{floor}")  # it may have been there before anybody looked; then this opens the door again
+        if not self._arrived(floor):
             raise _Failed("door_timeout")
-        if not self._wait_for("open", watch):
-            raise _Failed("door_timeout")
+
+    def _arrived(self, floor: int) -> bool:
+        """Stand until the door opens on that floor. False when it takes too long.
+
+        A door that has been open since the push may be that of the floor left or, after a slow push, of the floor
+        wanted. What lies outside tells which.
+        """
+        watch, shut, until = DoorWatch(), False, self._nav.now() + DOOR_S
+        while self._nav.now() < until:
+            scan, odom = self._look()
+            state = self._watch(watch, scan, odom)
+            shut = shut or state == "closed"
+            if state == "open" and (shut or self._outside(scan, odom) == floor):
+                return True
+        return False
+
+    def _outside(self, scan: np.ndarray, odom: Pose2D) -> int:
+        """The floor that looks most like what is seen through the open door."""
+        at = self._track.now(odom)
+        fits = self._fits(hall_points(scan, at), at)
+        return max(fits, key=fits.get)
 
     def _get_out(self, floor: int) -> None:
         for _ in range(TRIES):

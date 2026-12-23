@@ -281,3 +281,61 @@ def test_scans_that_come_late_do_not_make_it_overshoot():
     robot.navigator.drive = lambda *v: furthest.append(robot.world.at.x) or drive(*v)
     assert lift.change_floor(2) is None and robot.world.entered_while_not_open == 0
     assert max(furthest) < IN_CAR.x and min(x for x in furthest if x > 0) > 14.5
+
+
+def pressing(robot, after):
+    """press, but with so many seconds between the lamp and the arm being put away."""
+    def press(button, at):
+        robot.pressed.append(button)
+        robot.world.run(8.0)
+        robot.world.lift.press(button)
+        robot.world.run(after if button.startswith("car") else 3.0)
+        return None
+    return press
+
+
+@pytest.mark.parametrize("after", [0.5, 6.0, 9.0, 14.0, 18.0, 25.0, 45.0])
+def test_a_push_that_takes_long_does_not_lose_the_ride(after):
+    """By then the car may have arrived, and even have shut its door again."""
+    robot = FakeRobot(World())
+    lift = Lift(robot, press=pressing(robot, after), fits=fits)
+    assert lift.change_floor(2) is None
+    assert robot.world.level == robot.floor == 2 and robot.world.moved_while_riding == 0
+
+
+def test_a_button_that_worked_though_its_lamp_was_missed():
+    robot = FakeRobot(World())
+    lift, press = lift_for(robot), robot.press
+    lift._press = lambda button, at: press(button, at) or ("button_failed" if button == "car_2" else None)
+    assert lift.change_floor(2) == "button_failed"
+    robot.world.run(15.0)
+    lift._press = press
+    assert lift.change_floor(2) is None and robot.floor == 2
+
+
+@pytest.mark.parametrize("floor, after", [(2, 3.0), (1, 0.5), (1, 3.0)])
+def test_after_a_blocked_way_out_it_goes_on_from_the_car(floor, after):
+    robot = FakeRobot(World())
+    crate, boxes = Box("crate", (14.9, 5.0, 0.5), (0.5, 0.5, 1.0), (1, 1, 1)), robot.world.boxes
+    robot.world.boxes = lambda: [*boxes(), *([crate] if robot.world.level == 2 else [])]
+    lift = Lift(robot, press=pressing(robot, after), fits=fits)
+    assert lift.change_floor(2) == "exit_blocked" and robot.world.in_car()
+    robot.world.boxes = boxes
+    assert lift.change_floor(floor) is None and robot.world.level == robot.floor == floor
+
+
+def test_an_open_door_without_a_car_is_called_again():
+    robot = FakeRobot(World())
+    boxes, calls = robot.world.boxes, lambda: robot.pressed.count("hall_1")
+    shell = [b for b in FLOORS[1].boxes if b.name != "elevator_door"]
+    robot.world.boxes = lambda: [*shell, door_box(1.2)] if calls() == 1 and not robot.world.in_car() else boxes()
+    assert lift_for(robot).change_floor(2) is None
+    assert calls() == 2 and robot.floor == 2
+
+
+def test_an_elevator_whose_car_never_comes_is_given_up():
+    robot = FakeRobot(World())
+    shell = [b for b in FLOORS[1].boxes if b.name != "elevator_door"]
+    robot.world.boxes = lambda: [*shell, door_box(1.2)]
+    assert lift_for(robot).change_floor(2) == "door_missed"
+    assert robot.at == "elevator" and robot.world.at.x < 15.0
