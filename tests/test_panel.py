@@ -75,3 +75,14 @@ def test_a_covered_panel_is_not_found():
     for panel in PANELS.values():
         rgb, _, _ = photo(panel, rng, cover=0.6)
         assert locate(rgb, panel) is None
+
+
+def test_a_panel_is_found_in_the_dark_car(photos):
+    """With the door shut the wall is at 40 of 255, and the print at 15."""
+    rng = np.random.default_rng(4)
+    for panel, lit, rgb, real, away in photos:
+        dark = np.clip(rgb * 0.12 + 15 + rng.normal(0, 0.7, rgb.shape), 0, 255).astype(np.uint8)
+        found = locate(dark, panel)
+        assert found is not None
+        assert all(np.hypot(*np.subtract(at, real[name])) * away / HAND.focal_px < 0.004 for name, at in found.items())
+        assert all(locate(dark, other) is None for other in PANELS.values() if other is not panel)

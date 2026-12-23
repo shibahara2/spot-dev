@@ -67,6 +67,12 @@ def _grey(rgb: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
 
+def _stretched(grey: np.ndarray) -> np.ndarray:
+    """From black to white, whatever the light: in the car with its door shut hardly any corner stands out."""
+    low, high = np.percentile(grey, (0.5, 99.5))
+    return np.clip((grey - low) * (255.0 / max(high - low, 1.0)), 0, 255).astype(np.uint8)
+
+
 @cache
 def _registered(name: str) -> tuple:
     """Corner points and descriptors of a panel's drawing at half size, and the drawing at quarter size."""
@@ -104,7 +110,7 @@ def _alike(grey: np.ndarray, laid: np.ndarray, name: str) -> float:
 
 def locate(rgb: np.ndarray, panel: Panel) -> dict[str, tuple[float, float]] | None:
     """Column and row of each button, when the picture shows this panel and not another."""
-    grey = _grey(rgb)
+    grey = _stretched(_grey(rgb))
     points, descriptors = cv2.SIFT_create().detectAndCompute(grey, None)
     points = np.float32([p.pt for p in points]).reshape(-1, 2)
     laid = {name: _lay_over(points, descriptors, name) for name in PANELS}
