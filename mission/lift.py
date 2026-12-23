@@ -212,7 +212,7 @@ class Lift:
         self._track = _Track(place, odom)
         watch.seen_from_elsewhere(door_gap(scan, place))
         while True:
-            at = self._track.now(odom)
+            at = self._track.now(self._nav.odometry())  # the scan may be older
             state = self._watch(watch, scan, odom) if at.x < LINE_X - NOSE_M else "in"
             if state not in ("open", "in"):
                 self._turned_back.append({"t": self._nav.now(), "x": at.x, "gap_m": self._gap})
@@ -239,8 +239,8 @@ class Lift:
     def _walk(self, command) -> None:
         """Follow command(pose) until it returns None, then stand."""
         while True:
-            _, odom = self._look()
-            told = command(self._track.now(odom))
+            self._look()
+            told = command(self._track.now(self._nav.odometry()))
             if told is None:
                 return self._stop()
             self._nav.drive(*told)

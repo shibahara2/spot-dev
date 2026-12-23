@@ -170,6 +170,10 @@ class Navigator:
         end, begin = (min(self._odoms, key=lambda o: abs(o[0] - moment))[1] for moment in (t, t - ROUND_S))
         return ranges, end, begin
 
+    def odometry(self) -> Pose2D:
+        """Where the robot is by the latest odometry, for use after scan()."""
+        return self._odoms[-1][1]
+
     def drive(self, vx: float, vy: float, wz: float) -> None:
         """Steer directly. The simulator stops the robot 0.4 s after the last command; Nav2 must have no goal."""
         command = Twist()

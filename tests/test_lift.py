@@ -6,7 +6,7 @@ import pytest
 from mission.lift import Lift
 from nav.watch import GoResult
 from spotdemo.building import FLOORS, Box, Pose2D
-from spotdemo.elevator import CAR_WALLS, Elevator, door_box, in_doorway
+from spotdemo.elevator import CAR_WALLS, IN_CAR, Elevator, door_box, in_doorway
 from spotdemo.floor_match import share
 from spotdemo.odometry import wrap
 from spotdemo.scan import ideal_scan
@@ -62,7 +62,7 @@ class World:
 class FakeNavigator:
     def __init__(self, world):
         self.world, self.floor, self.fallen, self.told = world, world.level, False, []
-        self.believed_on = []
+        self.believed_on, self.scans, self.late = [], [], 0  # scans that a new one waits for
 
     def now(self):
         return self.world.t
@@ -76,18 +76,23 @@ class FakeNavigator:
 
     def scan(self):
         self.world.run(DT)
-        at = self.world.at
-        turned = 0.7  # the odometry's frame is another one
+        odom = self.odometry()
+        seen = ideal_scan(self.world.at, self.world.boxes()) + self.world.rng.normal(0, 0.01, 720)
+        self.scans = [*self.scans, (seen, odom, odom)][-1 - self.late :]  # all beams at once
+        return self.scans[0]
+
+    def odometry(self):
+        at, turned = self.world.at, 0.7  # the odometry's frame is another one
         c, s = np.cos(turned), np.sin(turned)
-        odom = Pose2D(3 + at.x * c - at.y * s, -2 + at.x * s + at.y * c, wrap(at.yaw + turned))
-        return ideal_scan(at, self.world.boxes()) + self.world.rng.normal(0, 0.01, 720), odom, odom  # all beams at once
+        return Pose2D(3 + at.x * c - at.y * s, -2 + at.x * s + at.y * c, wrap(at.yaw + turned))
 
     def drive(self, vx, vy, wz):
         self.world.speed = (vx, vy, wz)
 
     def wait_until_still(self):
         self.world.speed = (0.0, 0.0, 0.0)
-        self.world.run(1.0)
+        for _ in range(round(1.0 / DT)):
+            self.scan()
         return True
 
     def use_floor(self, floor, believed):
@@ -266,3 +271,13 @@ def test_a_single_button_can_be_pressed_in_the_car_long_after_a_ride():
     robot.world.run(400.0)  # the VLM thinks; the time for the ride is long over
     robot.dead.clear()
     assert lift.press("car_2") is None
+
+
+def test_scans_that_come_late_do_not_make_it_overshoot():
+    """In Isaac Sim the clouds come 0.4 s late after some minutes. The odometry does not."""
+    robot = FakeRobot(World())
+    robot.navigator.late = 4
+    lift, furthest, drive = lift_for(robot), [], robot.navigator.drive
+    robot.navigator.drive = lambda *v: furthest.append(robot.world.at.x) or drive(*v)
+    assert lift.change_floor(2) is None and robot.world.entered_while_not_open == 0
+    assert max(furthest) < IN_CAR.x and min(x for x in furthest if x > 0) > 14.5
