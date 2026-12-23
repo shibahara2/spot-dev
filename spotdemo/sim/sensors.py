@@ -8,9 +8,9 @@ import usdrt.Sdf
 from isaacsim.sensors.experimental.rtx import Lidar, LidarSensor
 from pxr import Gf, Sdf, UsdGeom
 
+from spotdemo.camera import CAMERA_IN_WRIST, HAND
+
 LIDAR_POSITION = (-0.25, 0.14, 0.42)  # base link frame, beside and above the carried arm
-CAMERA_POSITION = (0.10, 0.0, 0.06)  # wrist link frame, just above the gripper
-CAMERA_SIZE = (640, 480)
 SENSOR_HZ = 10.0
 LIDAR_VARIANT = "OS1_REV6_32ch10hz1024res"  # an Ouster OS1 with 32 beams
 
@@ -18,11 +18,11 @@ LIDAR_VARIANT = "OS1_REV6_32ch10hz1024res"  # an Ouster OS1 with 32 beams
 def _hand_camera(path: str) -> None:
     camera = UsdGeom.Camera.Define(omni.usd.get_context().get_stage(), path)
     camera.GetHorizontalApertureAttr().Set(20.955)
-    camera.GetVerticalApertureAttr().Set(20.955 * CAMERA_SIZE[1] / CAMERA_SIZE[0])
+    camera.GetVerticalApertureAttr().Set(20.955 * HAND.height / HAND.width)
     camera.GetFocalLengthAttr().Set(18.0)  # about 60 degrees across
     camera.GetClippingRangeAttr().Set(Gf.Vec2f(0.05, 100.0))
     # USD cameras look along -Z with +Y up; the wrist points along +X with +Z up. Rows are the camera's axes.
-    pose = Gf.Matrix4d(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, *CAMERA_POSITION, 1)
+    pose = Gf.Matrix4d(0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, *CAMERA_IN_WRIST, 1)
     UsdGeom.Xformable(camera).AddTransformOp().Set(pose)
     camera.GetPrim().CreateAttribute("omni:sensor:tickRate", Sdf.ValueTypeNames.Float).Set(SENSOR_HZ)
 
@@ -83,8 +83,8 @@ def attach_sensors(rig, camera: bool = True) -> list:
             ],
             keys.SET_VALUES: [
                 ("Render.inputs:cameraPrim", [usdrt.Sdf.Path(camera_path)]),
-                ("Render.inputs:width", CAMERA_SIZE[0]),
-                ("Render.inputs:height", CAMERA_SIZE[1]),
+                ("Render.inputs:width", HAND.width),
+                ("Render.inputs:height", HAND.height),
                 ("Info.inputs:topicName", "hand/camera_info"),
                 *((f"{n}.inputs:frameId", "hand_camera") for n in ("Info", *images)),
                 *((f"{n}.inputs:type", kind) for n, (kind, _) in images.items()),
