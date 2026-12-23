@@ -238,11 +238,15 @@ class Navigator:
 
     def _walk_to(self, goal: Pose2D, watch: Watch) -> str | None:
         """Walk with Nav2; returns the reason if it fails. It gives up when a transform is a moment late: ask again then."""
-        for _ in range(LATE_TRIES):
+        tries, nearest = LATE_TRIES, self._distance_to(goal)
+        while tries:
             reason = self._try_to_walk(goal, watch)
             if reason != "transform_late":
                 return reason
             self._look_around(0.5)
+            away = self._distance_to(goal)
+            tries = LATE_TRIES if away < nearest - 0.5 else tries - 1  # in a row, without getting nearer
+            nearest = min(nearest, away)
         return "unreachable"
 
     def _try_to_walk(self, goal: Pose2D, watch: Watch) -> str | None:

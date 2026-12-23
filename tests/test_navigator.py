@@ -122,7 +122,7 @@ def test_catching_up_brings_the_clock_to_the_present(listening):
 
 
 @pytest.mark.parametrize("codes, ok, reason", [([102, 0], True, None), ([202, 102, 0], True, None),
-                                               ([102] * 5, False, "unreachable"), ([106, 0], False, "unreachable")])  # fmt: skip
+                                               ([102] * 9, False, "unreachable"), ([106, 0], False, "unreachable")])  # fmt: skip
 def test_only_a_late_transform_is_tried_again(robot, codes, ok, reason):
     """Seen in Isaac Sim with three simulators at once: the goal was aborted although the way was free."""
     left = list(codes)
@@ -148,3 +148,12 @@ def test_only_a_late_transform_is_tried_again(robot, codes, ok, reason):
     robot.wait_until_still = lambda: True
     arrived = robot.go_to("home")
     assert (arrived.ok, arrived.reason) == (ok, reason)
+
+
+def test_late_transforms_far_apart_do_not_add_up(robot):
+    """On the 14 m back home it happened three times, each time some metres further."""
+    left = [13.0, 10.0, 7.0, 4.0, 1.0]
+    robot._try_to_walk = lambda goal, watch: "transform_late" if len(left) > 1 and left.pop(0) else None
+    robot._distance_to = lambda goal: left[0] if len(left) > 1 else 0.02
+    robot.wait_until_still = lambda: True
+    assert robot.go_to("home").ok
