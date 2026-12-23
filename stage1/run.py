@@ -9,10 +9,13 @@
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -28,6 +31,10 @@ class SessionError(RuntimeError):
     pass
 
 
+class StartError(SessionError):
+    """The simulator failed before it was ready: nothing has been done yet, so it may be tried again."""
+
+
 class Session:
     """Runs programs side by side; leaving the with block stops every one of them, and nothing else."""
 
@@ -37,6 +44,7 @@ class Session:
         self.logs.mkdir(parents=True, exist_ok=True)
         self._running: dict[str, subprocess.Popen] = {}
         self._containers: dict[str, str] = {}
+        self._extras: set[str] = set()  # what may end without ending the run
 
     def __enter__(self) -> "Session":
         return self
@@ -45,8 +53,10 @@ class Session:
         for role in reversed(list(self._running)):
             self.stop(role)
 
-    def start(self, role: str, argv: list[str], env: dict | None = None) -> subprocess.Popen:
-        with open(self.logs / f"{role}.log", "wb") as log:
+    def start(self, role: str, argv: list[str], env: dict | None = None, vital: bool = True) -> subprocess.Popen:
+        if not vital:
+            self._extras.add(role)
+        with open(self.logs / f"{role}.log", "wb") as log, held_signals():
             process = subprocess.Popen(
                 argv,
                 cwd=REPO,
@@ -56,13 +66,13 @@ class Session:
                 env=os.environ | {"ROS_DOMAIN_ID": str(self.domain), "PYTHONUNBUFFERED": "1"} | (env or {}),
                 start_new_session=True,  # so that its children can be stopped with it
             )
-        self._running[role] = process
+            self._running[role] = process
         return process
 
-    def start_ros(self, role: str, argv: list[str], gui: bool = False) -> subprocess.Popen:
+    def start_ros(self, role: str, argv: list[str], gui: bool = False, vital: bool = True) -> subprocess.Popen:
         self._containers[role] = f"spotdemo-{self.domain}-{role}"
         env = {"ROS_CONTAINER": self._containers[role]} | ({"ROS_GUI": "1"} if gui else {})
-        return self.start(role, ["scripts/ros.sh", *argv], env)
+        return self.start(role, ["scripts/ros.sh", *argv], env, vital)
 
     def stop(self, role: str, patience_s: float = 20.0) -> None:
         process = self._running.pop(role)
@@ -93,7 +103,7 @@ class Session:
 
     def check(self) -> None:
         for role, process in self._running.items():
-            if process.poll() not in (None, 0):
+            if process.poll() not in (None, 0) and role not in self._extras:
                 raise SessionError(f"{role} ended with exit code {process.returncode}; see {self.logs / role}.log")
 
     def _until(self, done, problem: str, timeout: float) -> None:
@@ -115,20 +125,59 @@ class Session:
         self._until(lambda: text in self.log(role), f"{role} did not print {text!r}", timeout)
 
 
+ENDINGS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)  # the last one: the terminal was closed
+
+
 def exit_cleanly_when_terminated() -> None:
     def leave(*_) -> None:
-        for number in (signal.SIGTERM, signal.SIGINT):  # a second signal must not interrupt the cleaning up
+        for number in ENDINGS:  # a second signal must not interrupt the cleaning up
             signal.signal(number, signal.SIG_IGN)
         raise SystemExit(1)  # unwinds the with block
 
-    signal.signal(signal.SIGTERM, leave)
-    signal.signal(signal.SIGINT, leave)
+    for number in ENDINGS:
+        if number != signal.SIGHUP or signal.getsignal(number) != signal.SIG_IGN:  # nohup stays in force
+            signal.signal(number, leave)
+
+
+@contextmanager
+def held_signals():
+    """A signal to end waits until this block is over, so that a program just started is known and can be stopped."""
+    came: list[int] = []
+    before = {number: signal.signal(number, lambda n, _: came.append(n)) for number in ENDINGS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+        for number in came[:1]:
+            os.kill(os.getpid(), number)
 
 
 def start_simulator(session: Session, *arguments: str, gui: bool = False) -> None:
     command = f'source scripts/env.sh && exec uv run --no-sync python stage1/sim.py {"" if gui else "--headless"} "$@"'
     session.start("sim", ["bash", "-c", command, "sim", "--name", session.name, *arguments])
-    session.wait_for_line("sim", "sim: ready", START_TIMEOUT_S)
+    try:
+        session.wait_for_line("sim", "sim: ready", START_TIMEOUT_S)
+    except SessionError as error:
+        raise StartError(str(error)) from error
+
+
+def with_fresh_starts(run: Callable[[int], int], tries: int = 3) -> int:
+    """run(start) is told how many starts there have been. It must stop everything it started before it raises."""
+    for start in range(1, tries + 1):
+        try:
+            return run(start)
+        except StartError as error:
+            print(f"start {start} of {tries} failed: {error}", flush=True)
+            if start == tries:
+                raise
+    raise ValueError("tries must be at least 1")
+
+
+def start_screen(session: Session, name: str, port: int, record: bool = False, mapping: bool = False) -> None:
+    """The page for the audience; the simulator needs --view for it. The run goes on without it if it fails."""
+    extra = (["--record"] if record else []) + (["--mapping"] if mapping else [])
+    session.start_ros("screen", ["python3", "screen/node.py", "--name", name, "--port", str(port), *extra], vital=False)
 
 
 def stop_delay(truth: dict) -> dict:
@@ -167,7 +216,10 @@ def make_map(args) -> int:
 
     with Session(args.name, args.domain) as session:
         session.start_ros("slam", ["ros2", "launch", "nav/slam.launch.py"])
-        above = ["--elevator", "--start-floor", str(args.floor)] if args.floor > 1 else []
+        if args.screen:
+            start_screen(session, args.name, args.port, args.record, mapping=True)
+        above = ["--view"] if args.screen else []
+        above += ["--elevator", "--start-floor", str(args.floor)] if args.floor > 1 else []
         start_simulator(session, "--seed", str(args.seed), "--drive-map", *above, gui=args.gui)
         session.wait_for_line("sim", "sim: route finished", 900)
         time.sleep(5)  # the map is redrawn every 2 s
@@ -260,6 +312,13 @@ def discard_results(name: str, root: Path) -> None:
     """A run that breaks must not leave the outcome of an earlier one behind."""
     for ending in (".json", "_truth.npz", "_arrivals.json", "_track.png", "_map.pgm", "_map.yaml", "_map_origin.json"):
         (root / f"{name}{ending}").unlink(missing_ok=True)
+    shutil.rmtree(root / f"{name}_screen", ignore_errors=True)
+
+
+def add_screen_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--screen", action="store_true", help="serve the page for the audience")
+    parser.add_argument("--record", action="store_true", help="keep what the page shows, to make a film of it")
+    parser.add_argument("--port", type=int, default=8765)
 
 
 def run_mode(mode, args, root: Path = REPO / "results") -> int:
@@ -286,6 +345,7 @@ def main() -> int:
     parser.add_argument("--box", nargs=7, action="append", default=[], metavar="V", help="see stage1/sim.py")
     parser.add_argument("--push-after", type=float, help="see stage1/sim.py")
     parser.add_argument("--expect", nargs="+", help="pass only if the patrol ends with one of these failures")
+    add_screen_options(parser)
     args = parser.parse_args()
     args.name = args.name or args.mode
     exit_cleanly_when_terminated()

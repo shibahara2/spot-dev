@@ -9,6 +9,7 @@
 import argparse
 import json
 import os
+import shutil
 import socket
 import sys
 import threading
@@ -32,7 +33,15 @@ from spotdemo.inspect_eval import (
 from spotdemo.lift_eval import evaluate_rides
 from spotdemo.nav_eval import Arrival, evaluate_patrol, load_truth, motion_faults
 from spotdemo.result import write_result
-from stage1.run import Session, SessionError, exit_cleanly_when_terminated, start_simulator
+from stage1.run import (
+    Session,
+    SessionError,
+    add_screen_options,
+    exit_cleanly_when_terminated,
+    start_screen,
+    start_simulator,
+    with_fresh_starts,
+)
 
 RESULTS = REPO / "results"
 
@@ -151,8 +160,11 @@ def mission(args) -> int:
         relay = Relay(os.environ.get("VLM_URL") or "http://localhost:8080/v1")
         os.environ["VLM_URL"] = relay.url
     words += ["--elevator", "--car-at", str(args.car_at)] if len(args.floors) > 1 else []
+    words += ["--view"] if args.screen or args.view else []
     with Session(args.name, args.domain) as session:
         session.start_ros("nav", ["ros2", "launch", "nav/nav.launch.py"])
+        if args.screen:
+            start_screen(session, args.name, args.port, args.record)
         start_simulator(session, "--seed", str(args.seed), "--camera", *words, gui=args.gui)
         if args.gui:
             rviz = ["rviz2", "-d", "nav/patrol.rviz", "--ros-args", "-p", "use_sim_time:=true"]
@@ -185,6 +197,7 @@ def mission(args) -> int:
     seconds = [c["seconds"] for c in calls if not c["error"]]
     extra = {
         "seed": args.seed,
+        "starts": args.starts,
         "tools": [e["name"] for e in events if e["event"] == "tool"],
         "vlm_place": events[0]["place"],
         "vlm_calls": len(calls),
@@ -202,12 +215,26 @@ def discard_results(name: str) -> None:
     """A run that breaks must not leave the outcome of an earlier one behind."""
     for ending in (".json", "_truth.npz", "_steps.json", "_report.html", "_mission.jsonl", "_records.json", "_calls.json"):
         (RESULTS / f"{name}{ending}").unlink(missing_ok=True)
+    shutil.rmtree(RESULTS / f"{name}_screen", ignore_errors=True)
 
 
 MODES = {"arm": check_arm, "meters": tour, "thermal": tour, "mission": mission}
 
 
-def main() -> int:
+def execute(args) -> int:
+    """Run the mode that was asked for and write its result, whatever happens."""
+
+    def attempt(start: int) -> int:
+        args.starts = start
+        return MODES[args.mode](args)
+
+    try:
+        return with_fresh_starts(attempt)
+    except SessionError as error:
+        return write_result(args.name, False, {"error": str(error), "starts": args.starts}, RESULTS)
+
+
+def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=MODES)
     parser.add_argument("--seed", type=int, default=1)
@@ -224,15 +251,19 @@ def main() -> int:
     parser.add_argument("--blocked", nargs="+", default=[], metavar="EQUIPMENT", help="must be reported as not reached")
     parser.add_argument("--timeout", type=float, default=1500, help="real seconds a run may take")
     parser.add_argument("--box", nargs=7, action="append", default=[], metavar="V", help="see stage1/sim.py")
+    add_screen_options(parser)
+    parser.add_argument("--view", action="store_true", help="pictures for a page that is served by somebody else")
     parser.add_argument("--tour", nargs=argparse.REMAINDER, default=[], help="the rest goes to stage2/tour.py")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     args.name = args.name or args.mode
+    return args
+
+
+def main() -> int:
+    args = arguments()
     exit_cleanly_when_terminated()
     discard_results(args.name)
-    try:
-        return MODES[args.mode](args)
-    except SessionError as error:
-        return write_result(args.name, False, {"error": str(error)}, RESULTS)
+    return execute(args)
 
 
 if __name__ == "__main__":
