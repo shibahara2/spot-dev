@@ -7,7 +7,7 @@ import pytest
 
 from screen.film import FPS, Cut, cuts, frames, map_cut
 from screen.server import Recording
-from screen.video import share, shown_states, sources
+from screen.video import crate_after, share, shown_states, sources
 
 EVENTS = [json.loads(line) for line in (Path(__file__).parent / "data/mission.jsonl").read_text().splitlines()]
 
@@ -98,3 +98,17 @@ def test_the_film_begins_with_the_instruction():
 def test_the_work_is_shared_without_losing_a_frame():
     parts = share(list(range(10)), 3)
     assert sum(parts, []) == list(range(10)) and len(parts) == 3 and max(map(len, parts)) - min(map(len, parts)) <= 1
+
+
+def test_the_elevator_is_named_on_the_way_home_only_if_it_is_taken():
+    assert "エレベーター" in at(700).caption
+    stays = [e for e in EVENTS if not (e["event"] == "ride" and e["to"] == 1)]
+    assert "エレベーター" not in next(c for c in cuts(stays) if c.speed == 16).caption
+
+
+def test_a_run_without_a_crate_is_filmed_without_one(tmp_path):
+    record(tmp_path, "none", True)
+    (tmp_path / "none.json").write_text(json.dumps({"passed": True, "metrics": {"boxes": 0}}))
+    assert crate_after(tmp_path, "none") is None
+    (tmp_path / "none.json").write_text(json.dumps({"passed": True, "metrics": {"boxes": 1}}))
+    assert crate_after(tmp_path, "none") == "transformer_1"

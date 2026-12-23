@@ -9,7 +9,9 @@ import time
 
 import pytest
 
-from stage4.run import REPO, Needs, arguments, mission_arguments, problems, run_series
+from stage1.run import SessionError
+from stage2 import run as stage2
+from stage4.run import REPO, Needs, arguments, demo, mission_arguments, problems, run_series
 from tests.test_run import alive
 
 GOOD = Needs(isaac=True, ros_image=True, chrome="/usr/bin/x", display=True, port_free=True, memory_gb=90, disk_gb=50, vlm=None)
@@ -117,3 +119,51 @@ def test_a_port_in_use_is_seen():
         port = taken.getsockname()[1]
         assert not port_free(port)
     assert port_free(port)
+
+
+def test_a_demo_that_breaks_leaves_a_word_for_the_screen(tmp_path, monkeypatch):
+    monkeypatch.setattr(stage2, "RESULTS", tmp_path)
+
+    def breaks(args):
+        raise SessionError("nav ended with exit code 1")
+
+    monkeypatch.setitem(stage2.MODES, "mission", breaks)
+    diary = tmp_path / "demo_mission.jsonl"
+    assert stage2.execute(mission_arguments(arguments(["demo"]))) == 1
+    assert json.loads(diary.read_text())["ended"] == "broken"  # it had not even begun
+    diary.write_text('{"event": "start"}\n{"event": "to')
+    stage2.execute(mission_arguments(arguments(["demo"])))
+    assert json.loads(diary.read_text().splitlines()[-1])["ended"] == "broken"
+
+
+class Shown:
+    """Stands in for the screen and the window, and notes the order of things."""
+
+    def __init__(self, monkeypatch, tmp_path, closed=False):
+        self.told, self.closed = [], closed
+        monkeypatch.setattr("stage4.run.RESULTS", tmp_path)
+        monkeypatch.setattr("stage4.run.check", lambda args: 0)
+        monkeypatch.setattr(stage2, "discard_results", lambda name: self.told.append("discard"))
+        monkeypatch.setattr("stage4.run.start_screen", lambda *_: self.told.append("screen"))
+        monkeypatch.setattr("stage4.run.open_browser", lambda *_: self)
+        monkeypatch.setattr(stage2, "execute", lambda args: self.told.append("mission") or 0)
+        monkeypatch.setattr("stage4.run.wait_for_ctrl_c", lambda: self.told.append("wait"))
+
+    def poll(self):
+        return 0 if self.closed else None
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_report_stays_until_ctrl_c_even_if_the_window_was_closed(monkeypatch, tmp_path, capsys, closed):
+    shown = Shown(monkeypatch, tmp_path, closed)
+    (tmp_path / "demo_report.html").write_text("x")
+    assert demo(arguments(["demo"])) == 0
+    assert shown.told == ["discard", "screen", "mission", "wait"]  # old files are gone before the screen opens
+    out = capsys.readouterr().out
+    assert "http://127.0.0.1:8765" in out and "報告書" in out
+
+
+def test_no_report_is_announced_when_there_is_none(monkeypatch, tmp_path, capsys):
+    Shown(monkeypatch, tmp_path)
+    demo(arguments(["demo"]))
+    assert "報告書を表示" not in capsys.readouterr().out

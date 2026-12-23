@@ -42,6 +42,15 @@ def map_picture(cells: np.ndarray, resolution: float, origin: tuple[float, float
     return out.getvalue(), corner, (part.shape[1] * resolution, part.shape[0] * resolution)
 
 
+def _event(line: bytes) -> dict | None:
+    """None for a line that was cut off when its writer was killed."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
 class Diary:
     """Reads the finished lines of a file that is being written. replaced is True after poll() began a new file."""
 
@@ -62,7 +71,7 @@ class Diary:
             whole = f.read()
         whole = whole[: whole.rfind(b"\n") + 1]
         self._read += len(whole)
-        return [json.loads(line) for line in whole.splitlines()]
+        return list(filter(None, map(_event, whole.splitlines())))
 
 
 class Board:

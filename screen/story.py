@@ -55,7 +55,9 @@ ENDINGS = {
     "vlm_down": "VLMが応答しないため、その場で停止した",
     "no_vision": "VLMが画像を扱えないため、巡視を始めない",
     "no_tools": "VLMがtoolを使えないため、巡視を始めない",
+    "broken": "シミュレーションか移動の仕組みが止まったため、デモを中断した",
 }
+SILENT = "VLMが応答しないため、停止する"
 
 
 def _object(arguments: dict | None) -> str:
@@ -98,6 +100,7 @@ class Story:
         self._running: str | None = None
         self._step: str | None = None
         self._ended: str | None = None
+        self._silent = False  # the last question to the VLM got no answer
         self._calls: list[dict] = []
         self._floor: int | None = 1
 
@@ -107,6 +110,7 @@ class Story:
             self._begin(event)
         elif kind == "vlm":
             self._calls.append(event)
+            self._silent = bool(event["error"]) and event["purpose"] != "check"
         elif kind == "tool":
             self._running, self._step = event["name"], None
             text = " ".join(filter(None, (TITLES.get(event["name"], "不明な操作"), _object(event["arguments"]))))
@@ -123,12 +127,16 @@ class Story:
                 self._tools[-1] |= {"result": words, "style": style}
         elif kind == "end":
             self._ended, self._running = event["ended"], None
+            if self._tools and self._tools[-1]["result"] is None:
+                self._tools[-1] |= {"result": "中断", "style": "unknown"}
 
     def _now(self) -> tuple[str, str]:
         """What is being done, and where that is computed."""
         vlm = f"VLM（{self._start.get('place', '')}）"
         if self._ended:
             return ENDINGS.get(self._ended, "巡視を終えた"), ROBOT
+        if self._silent:
+            return SILENT, ROBOT
         if self._running:
             if self._step:
                 return LIFT_STEPS[self._step], ROBOT
@@ -166,5 +174,5 @@ class Story:
             "vlm": self._vlm(),
             "floor": self._floor,
             "ended": self._ended,
-            "error": ENDINGS.get(self._ended),
+            "error": ENDINGS.get(self._ended) if self._ended else SILENT if self._silent else None,
         }

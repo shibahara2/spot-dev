@@ -45,13 +45,15 @@ class Session:
         self._running: dict[str, subprocess.Popen] = {}
         self._containers: dict[str, str] = {}
         self._extras: set[str] = set()  # what may end without ending the run
+        self.patience_s = 20.0  # that a program has to end by itself
 
     def __enter__(self) -> "Session":
         return self
 
     def __exit__(self, *_) -> None:
-        for role in reversed(list(self._running)):
-            self.stop(role)
+        with held_signals():  # Ctrl+C now must not leave the rest running
+            for role in reversed(list(self._running)):
+                self.stop(role)
 
     def start(self, role: str, argv: list[str], env: dict | None = None, vital: bool = True) -> subprocess.Popen:
         if not vital:
@@ -74,9 +76,9 @@ class Session:
         env = {"ROS_CONTAINER": self._containers[role]} | ({"ROS_GUI": "1"} if gui else {})
         return self.start(role, ["scripts/ros.sh", *argv], env, vital)
 
-    def stop(self, role: str, patience_s: float = 20.0) -> None:
-        process = self._running.pop(role)
-        container = self._containers.pop(role, None)
+    def stop(self, role: str) -> None:
+        """If this is interrupted, the role is still known, and leaving the with block stops it."""
+        process, container = self._running[role], self._containers.get(role)
         if container and process.poll() is None:
             subprocess.run(["docker", "stop", "-t", "5", container], capture_output=True, check=False)
         for number in (signal.SIGTERM, signal.SIGKILL):
@@ -85,12 +87,14 @@ class Session:
             except ProcessLookupError:
                 break
             try:
-                process.wait(patience_s)
+                process.wait(self.patience_s)
             except subprocess.TimeoutExpired:
                 continue
             if number == signal.SIGTERM:
                 time.sleep(0.1)  # then make sure that no child outlives it
         process.wait()
+        self._running.pop(role)
+        self._containers.pop(role, None)
 
     def kill(self, role: str) -> None:
         """End a container without giving it a chance to say goodbye."""

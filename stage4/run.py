@@ -129,6 +129,11 @@ def open_browser(session: Session, url: str, profile: str) -> subprocess.Popen |
     return None
 
 
+def wait_for_ctrl_c() -> None:
+    while True:
+        time.sleep(1)
+
+
 def demo(args) -> int:
     if check(args):
         return 1
@@ -140,11 +145,13 @@ def demo(args) -> int:
     ):
         start_screen(show, args.name, args.port, args.record)
         window = open_browser(show, url, profile) if args.browser else None
+        print(f"画面: {url}（閉じてしまったら、ブラウザーでこの住所を開けば続きが出ます）", flush=True)
         code = stage2.execute(mission)
-        if window:
-            print("終わりました。報告書を表示しています。Ctrl+Cで画面を閉じて片付けます", flush=True)
-            while window.poll() is None:
-                time.sleep(0.5)
+        if args.browser:
+            shown = "報告書を表示しています" if (RESULTS / f"{args.name}_report.html").exists() else "報告書はありません"
+            closed = f"。窓は閉じられています: {url}" if window is None or window.poll() is not None else ""
+            print(f"終わりました。{shown}{closed}。この端末でCtrl+Cを押すと片付けます", flush=True)
+            wait_for_ctrl_c()
     return code
 
 

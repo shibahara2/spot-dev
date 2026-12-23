@@ -112,8 +112,8 @@ const amount = kb => kb >= 1024 ? `${number(kb / 1024, 1)} MB` : `${number(kb, 0
 async function show(state, film) {
   text("say", state.instruction || "－");
   text("floor", state.floor ? `${state.floor}階` : "");
-  text("clock", state.t == null ? "" : `経過 ${Math.floor(state.t / 60)}分${String(Math.floor(state.t % 60)).padStart(2, "0")}秒` +
-    (state.speed ? `（実時間の${number(state.speed, 1)}倍）` : ""));
+  text("clock", state.t == null ? "" : `${film ? "シミュレーション時刻" : "経過"} ${Math.floor(state.t / 60)}分${String(Math.floor(state.t % 60)).padStart(2, "0")}秒` +
+    (state.speed && !film ? `（実時間の${number(state.speed, 1)}倍）` : ""));
   text("maplabel", state.mapping ? "作成中の地図" : "地図と自己位置（ロボットの推定）");
   text("doing", state.doing); text("where", state.where);
   $("where").className = state.where.includes("＋") ? "both" : state.where.startsWith("VLM") ? "vlm" : "";

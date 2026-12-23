@@ -201,3 +201,29 @@ def test_a_signal_that_comes_while_a_program_is_being_started_waits_until_it_is_
             for number, handler in old.items():
                 signal.signal(number, handler)
     assert known == ["child"]
+
+
+def test_ctrl_c_during_the_cleaning_up_does_not_cut_it_short(tmp_path):
+    """A simulator that hangs is being stopped, and the presenter loses patience."""
+    code = f"""
+import sys; sys.path.insert(0, {str(REPO)!r})
+from pathlib import Path
+from stage1.run import Session, StartError, exit_cleanly_when_terminated
+exit_cleanly_when_terminated()
+with Session("t", 99, Path({str(tmp_path)!r})) as s:
+    nav = s.start("nav", ["sleep", "60"]).pid
+    sim = s.start("sim", ["bash", "-c", "trap '' TERM; echo up; while :; do sleep 0.1; done"]).pid
+    s.wait_for_line("sim", "up", 5)
+    s.patience_s = 2.0
+    print(nav, sim, flush=True)
+    raise StartError("it hangs")
+"""
+    runner = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    pids = list(map(int, runner.stdout.readline().split()))
+    time.sleep(0.7)
+    runner.send_signal(signal.SIGINT)
+    runner.wait(30)
+    left = [pid for pid in pids if alive(pid)]
+    for pid in left:
+        os.killpg(pid, signal.SIGKILL)
+    assert left == []

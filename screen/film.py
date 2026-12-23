@@ -14,7 +14,7 @@ CAPTIONS = {
     "check_thermal": "熱画像（擬似）で過熱を調べる",
     "go_to": "地図とLiDARで自分の位置を求め、経路を計算して歩く",
     "change_floor": "アームでボタンを押し、エレベーターで別の階へ",
-    "return_home": "巡視を終え、エレベーターで1階へ戻って出発地点へ",
+    "return_home": "巡視を終え、出発地点へ戻る",
     "list_points": "指示をVLMが読み、点検する対象を調べる",
     "report": "測定の記録から報告書を作る",
     "capture": "手先カメラで撮影する",
@@ -52,18 +52,22 @@ def cuts(events: list[dict], crate_after: str | None = "transformer_1") -> list[
     """The whole mission. The crate is put in the way when the robot leaves the point crate_after."""
     found: list[Cut] = []
     seen: set[str] = set()
-    tool, steps, at = None, [], None
+    tool, steps, rode, at = None, [], False, None
     for event in events:
         kind = event["event"]
         if kind == "tool":
             begin = found[-1].end if found else max(event["t"] - OPENING_S, 0.0)
             found.append(Cut(begin, event["t"], 1, DECIDING if len(found) else CAPTIONS["list_points"]))
-            tool, steps = event, []
+            tool, steps, rode = event, [], False
+        elif kind == "ride":
+            rode = True
         elif kind == "step":
             steps.append(event)
         elif kind == "result" and tool:
             walks = tool["name"] == "go_to"
             speed, caption = _shown(tool, event["result"], seen, walks and at is not None and at == crate_after)
+            if rode and tool["name"] == "return_home":
+                caption = "巡視を終え、エレベーターで1階へ戻って出発地点へ"
             moments = [(tool["t"], caption)]
             if tool["name"] == "change_floor" and steps:
                 moments = [(tool["t"], TO_THE_LIFT)] + [(s["t"], LIFT_STEPS[s["step"]]) for s in steps]

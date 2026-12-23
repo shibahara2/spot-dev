@@ -169,3 +169,9 @@ def test_a_map_that_is_being_made_keeps_changing_without_harm(board):
     for i in range(3):
         board.put_map(b"\x89PNG" + bytes([i]), {"corner": (0, 0)})
     assert board.state()["images"]["map"] == 3
+
+
+def test_a_broken_line_in_the_diary_does_not_stop_the_screen(tmp_path):
+    write(tmp_path / "d.jsonl", START, tail='{"event": "to\n\n')
+    write(tmp_path / "d.jsonl", GO)
+    assert Diary(tmp_path / "d.jsonl").poll() == [START, GO]

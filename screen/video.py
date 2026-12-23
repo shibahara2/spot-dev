@@ -29,6 +29,12 @@ def sources(root: Path, map_run: str, run: str) -> list[Recording]:
     return found
 
 
+def crate_after(root: Path, run: str) -> str | None:
+    """The point after which a crate stood in the way; None when there was none."""
+    boxes = json.loads((Path(root) / f"{run}.json").read_text())["metrics"].get("boxes")
+    return "transformer_1" if boxes else None
+
+
 def shown_states(states: list[dict]) -> list[dict]:
     """From the instruction to the report."""
     return [s for s in states if s.get("instruction") and not s.get("report")]
@@ -77,7 +83,7 @@ def make(root: Path, map_run: str, run: str, out: Path) -> float:
         raise SystemExit(f"{run}: 画面の記録に報告書がありません")
     work = [(0, mapping.states[i], film) for i, film in frames(mapping.states, [map_cut(mapping.states)])]
     walked = shown_states(mission.states)
-    work += [(1, walked[i], film) for i, film in frames(walked, cuts(events))]
+    work += [(1, walked[i], film) for i, film in frames(walked, cuts(events, crate_after(root, run)))]
     report = {"caption": "", "speed": 1}
     turning = [min(max((k / FPS - 3) / (REPORT_S - 5), 0), 1) for k in range(REPORT_S * FPS)]  # 3 s still, 5 s down, 2 s still
     work += [(1, mission.states[-1], report | {"leaf": leaf}) for leaf in turning]

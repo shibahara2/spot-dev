@@ -231,7 +231,16 @@ def execute(args) -> int:
     try:
         return with_fresh_starts(attempt)
     except SessionError as error:
+        if args.mode == "mission":
+            tell_the_screen(args.name)
         return write_result(args.name, False, {"error": str(error), "starts": args.starts}, RESULTS)
+
+
+def tell_the_screen(name: str) -> None:
+    """The mission can no longer write its end itself; without it the screen would go on as if the robot worked."""
+    RESULTS.mkdir(exist_ok=True)
+    with open(RESULTS / f"{name}_mission.jsonl", "a") as diary:
+        diary.write('\n{"event": "end", "ended": "broken", "detail": null}\n')  # the line before may be unfinished
 
 
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:

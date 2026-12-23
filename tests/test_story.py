@@ -114,3 +114,31 @@ def test_the_way_to_the_elevator_is_a_walk():
     story.feed({"event": "start", "instruction": "x", "place": "同一PC", "model": "m"})
     story.feed({"event": "tool", "name": "change_floor", "arguments": {"floor": "2F"}, "t": 1.0})
     assert "歩" in story.state()["doing"]
+
+
+def reading(*more):
+    story = Story()
+    for event in ({"event": "start", "instruction": "x", "place": "同一PC", "model": "m"},
+                  {"event": "tool", "name": "read_meter", "arguments": {"target": "transformer_1_temp"}, "t": 1.0}, *more):  # fmt: skip
+        story.feed(event)
+    return story.state()
+
+
+LOST = {"event": "vlm", "purpose": "read_meter", "seconds": 60.0, "error": "no answer", "sent_bytes": 1, "received_bytes": 0,
+        "prompt_tokens": None, "completion_tokens": None}  # fmt: skip
+
+
+def test_a_vlm_that_falls_silent_during_a_reading_is_told_at_once():
+    state = reading(LOST)
+    assert "VLM" in state["error"] and "応答" in state["doing"] and state["where"] == "ロボット側"
+    assert reading(LOST, LOST | {"error": None})["error"] is None  # it answers again
+
+
+def test_nothing_is_running_any_more_after_the_end():
+    state = reading(LOST, {"event": "end", "ended": "vlm_down", "detail": "x"})
+    assert state["tools"][-1]["result"] == "中断" and "停止" in state["error"]
+
+
+def test_a_demo_that_broke_says_so_instead_of_seeming_to_work():
+    state = reading({"event": "end", "ended": "broken"})
+    assert state["error"] and state["doing"] == state["error"] and state["tools"][-1]["result"] == "中断"
