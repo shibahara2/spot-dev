@@ -153,3 +153,19 @@ def test_the_end_of_a_mission_is_in_the_recording_though_no_picture_comes_after_
     (tmp_path / "demo_report.html").write_text("x")
     board.close()
     assert Recording(tmp_path, "demo").states[-1]["report"]
+
+
+def test_the_names_of_one_floor_are_never_drawn_on_the_map_of_the_other(board):
+    board.update(points=[{"label": "変圧器1"}])
+    board.put_map(b"\x89PNG one", {"corner": (0, 0)})
+    assert board.state()["points"]  # the first map
+    board.put_map(b"\x89PNG one", {"corner": (0, 0)})
+    assert board.state()["points"]  # the same again
+    board.put_map(b"\x89PNG two", {"corner": (1, 1)})
+    assert board.state()["points"] == [] and board.state()["map"] == {"corner": (1, 1)}
+
+
+def test_a_map_that_is_being_made_keeps_changing_without_harm(board):
+    for i in range(3):
+        board.put_map(b"\x89PNG" + bytes([i]), {"corner": (0, 0)})
+    assert board.state()["images"]["map"] == 3

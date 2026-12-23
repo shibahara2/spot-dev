@@ -89,8 +89,7 @@ class Screen(Node):
         cells = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         corner = msg.info.origin.position
         picture, corner, size = map_picture(cells, msg.info.resolution, (corner.x, corner.y))
-        self._board.put_image("map", picture)
-        self._board.update(map={"corner": corner, "size": size})
+        self._board.put_map(picture, {"corner": corner, "size": size})
 
     def _on_scan(self, msg: LaserScan) -> None:
         at = self._place(msg.header.frame_id)

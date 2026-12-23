@@ -187,8 +187,8 @@ class Lift:
 
     def _board(self) -> None:
         for _ in range(TRIES):
-            self._on_step("call")
             self._go("elevator_call")
+            self._on_step("call")
             self._push(f"hall_{self._robot.floor}")
             self._on_step("board")
             self._go("elevator")

@@ -354,3 +354,11 @@ def test_a_second_call_is_told_again():
     robot, steps = FakeRobot(World(dwell_s=1.0)), []
     Lift(robot, press=robot.press, fits=fits, on_step=steps.append).change_floor(2)
     assert steps[:4] == ["call", "board", "call", "board"]
+
+
+def test_it_does_not_speak_of_the_button_while_it_still_walks_there():
+    robot, told = FakeRobot(World()), []
+    go = robot.go_to
+    robot.go_to = lambda point: told.append(point) or go(point)
+    Lift(robot, press=robot.press, fits=fits, on_step=told.append).change_floor(2)
+    assert told[:3] == ["elevator_call", "call", "board"]

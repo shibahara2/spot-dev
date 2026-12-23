@@ -107,3 +107,10 @@ def test_every_event_of_a_recorded_mission_can_be_told():
         assert state["doing"] and state["where"]
     assert state["ended"] == "reported" and 2 in floors and floors[-1] == 1
     assert all(row["result"] for row in state["tools"]) and [r["style"] for r in state["tools"]].count("bad") == 1
+
+
+def test_the_way_to_the_elevator_is_a_walk():
+    story = Story()
+    story.feed({"event": "start", "instruction": "x", "place": "同一PC", "model": "m"})
+    story.feed({"event": "tool", "name": "change_floor", "arguments": {"floor": "2F"}, "t": 1.0})
+    assert "歩" in story.state()["doing"]

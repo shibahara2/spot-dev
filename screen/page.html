@@ -142,7 +142,7 @@ async function show(state, film) {
   }
   $("report").hidden = !over;
   $("film").hidden = !film; $("stage").classList.toggle("film", Boolean(film));
-  if (film) { text("caption", film.caption); $("fast").hidden = film.speed === 1; text("fast", `早送り ×${film.speed}`); }
+  if (film) { text("caption", film.caption); $("caption").hidden = !film.caption; $("fast").hidden = film.speed === 1; text("fast", `早送り ×${film.speed}`); }
   await Promise.all(waiting);
   if (film && over) {  // a film leafs through the report
     const page = $("report").contentWindow, long = page.document.documentElement.scrollHeight - page.innerHeight;

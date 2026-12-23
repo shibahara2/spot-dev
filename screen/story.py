@@ -22,6 +22,7 @@ TITLES = {
     "report": "報告書",
 }
 WALKING = "自己位置推定、経路計画、障害物の回避"
+TO_THE_LIFT = "エレベーターの前まで歩く"
 DOING = {
     "list_points": "登録済みの点検対象を返す",
     "go_to": WALKING,
@@ -31,6 +32,7 @@ DOING = {
     "capture": "手先カメラで撮影する",
     "press_button": "ボタンの位置を画像と深度で求めて押す",
     "report": "測定の記録から報告書を作る",
+    "change_floor": TO_THE_LIFT,
 }
 LIFT_STEPS = {
     "call": "呼びボタンの位置を画像と深度で求め、アームで押す",
@@ -130,7 +132,7 @@ class Story:
         if self._running:
             if self._step:
                 return LIFT_STEPS[self._step], ROBOT
-            doing = DOING.get(self._running, "エレベーターで別の階へ移動する" if self._running == "change_floor" else "要求を確かめる")
+            doing = DOING.get(self._running, "要求を確かめる")
             return doing, f"{ROBOT} ＋ {vlm}" if self._running == "read_meter" else ROBOT
         if not self._start:
             return "準備中", ROBOT

@@ -99,6 +99,15 @@ class Board:
         with self._lock:
             self._images[kind] = (self._images.get(kind, (0, b""))[0] + 1, data)
 
+    def put_map(self, picture: bytes, place: dict) -> None:
+        """A new map belongs to another floor: the names on it are gone until that floor's are given."""
+        with self._lock:
+            before = self._images.get("map", (0, b""))[1]
+            if before and before != picture:
+                self._more["points"] = []
+            self.put_image("map", picture)
+            self._more["map"] = place
+
     def drop_image(self, kind: str) -> None:
         """Show none of this kind. Its numbers go on, so that nothing old is taken for new."""
         with self._lock:
