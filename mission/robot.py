@@ -16,8 +16,17 @@ from spotdemo.arm_kin import STOW, ArmKinematics
 from spotdemo.camera import HAND
 from spotdemo.dial import Dial, crop_dial, find_dial
 from spotdemo.gaze import view
-from spotdemo.meters import DIAL_M, Meter
-from spotdemo.thermal import ENOUGH, VIEW_FROM, Equipment, Scan, scan_result, view_targets
+from spotdemo.meters import DIAL_M, METERS, Meter
+from spotdemo.thermal import (
+    ENOUGH,
+    EQUIPMENT,
+    VIEW_FROM,
+    Equipment,
+    Scan,
+    scan_result,
+    thermal_png,
+    view_targets,
+)
 from vlm.client import VlmClient
 from vlm.reader import Reading, read_meter
 
@@ -163,10 +172,23 @@ class SpotRobot:
         scan = scan_result(equipment, views)
         return scan if scan.seen_fraction >= ENOUGH else "not_seen"
 
-    def picture(self) -> bytes | None:
-        """What the hand camera sees now."""
-        frame = self.hand.frame()
-        return None if frame is None else png(frame.rgb)
+    def photograph(self, target: str, kind: str) -> bytes | str:
+        """A picture of a meter or of equipment for the report, or the reason why there is none."""
+        body = self.navigator.body_in_building()
+        if body is None:
+            return "localization_lost"
+        meter = METERS.get(target)
+        middle = meter.centre if meter else view_targets(EQUIPMENT[target])[1]
+        try:
+            at = (np.linalg.inv(body) @ np.r_[middle, 1])[:3]
+            if not self._bring(VIEW_FROM, at - VIEW_FROM):
+                return "fell" if self.hand.fallen else "arm_failed"
+            frame = self.hand.frame(thermal=kind == "thermal")
+            if frame is None:
+                return "camera_down"
+            return thermal_png(frame.thermal, float(frame.thermal.max())) if kind == "thermal" else png(frame.rgb)
+        finally:
+            self.stow()
 
 
 def inspect_meter(robot: SpotRobot, client: VlmClient, meter: Meter) -> tuple[Reading, bytes | None]:

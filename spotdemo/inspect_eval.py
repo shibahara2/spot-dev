@@ -4,7 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from spotdemo.building import FLOOR1, POINTS
 from spotdemo.meters import METERS
+from spotdemo.nav_eval import TOLERANCE_M, motion_faults
 from spotdemo.thermal import EQUIPMENT
 
 LIMIT_PCT = 5.0  # requirement R5
@@ -54,3 +56,44 @@ def evaluate_thermal(hot: set[str], scans: list[dict]) -> dict:
         "found": sorted(found),
         "not_judged": sorted(set(EQUIPMENT) - judged),
     }
+
+
+def evaluate_mission(truth: dict, ended: str, records: list[dict], blocked: set[str] = frozenset()) -> dict:
+    """Passes when the VLM inspected everything, everything it recorded is right, and the robot is home and well.
+
+    blocked names equipment that the robot could not reach: it must be recorded as failed, with a reason.
+    """
+    last = {(r["kind"], r["target"]): r for r in records if r["kind"] != "photo"}
+    wanted = {("meter", m.name): m.point for m in METERS.values()} | {("thermal", e.name): e.point for e in EQUIPMENT.values()}
+    open_ = [name for (kind, name), point in wanted.items() if point not in blocked
+             and (last.get((kind, name)) or {}).get("value") is None]  # fmt: skip
+    told = all((last.get(key) or {"ok": True})["ok"] is False and last[key]["reason"] for key, point in wanted.items()
+               if point in blocked)  # fmt: skip
+    shots = [Shot(r["t"], r["target"], True, r["value"], None) for r in last.values()
+             if r["kind"] == "meter" and r["value"] is not None]  # fmt: skip
+    readings = evaluate_meters(truth, shots)
+    real = set(truth["hot_names"].tolist()) | {r["meter"] for r in readings["rows"] if r["real"] > METERS[r["meter"]].limit}
+    real = {name for (_, name), point in wanted.items() if name in real and point not in blocked}
+    found = {r["target"] for r in last.values() if r["abnormal"]}
+    home = POINTS["home"]
+    off = float(np.hypot(truth["x"][-1] - home.x, truth["y"][-1] - home.y))
+    faults = motion_faults(truth, FLOOR1)
+    unhurt = not faults["fell"] and faults["min_clearance_m"] > 0
+    right = readings["within_5pct"] == len(shots) and found == real
+    return {
+        "passed": ended == "reported" and not open_ and told and right and off <= TOLERANCE_M and unhurt,
+        "ended": ended,
+        "not_judged": open_,
+        "blocked_told": told,
+        "abnormal": sorted(found),
+        "really_abnormal": sorted(real),
+        "home_error_m": off,
+        "readings": readings["rows"],
+    } | faults
+
+
+def evaluate_silence(truth: dict, ended: str, reported: bool) -> dict:
+    """Judge a run whose VLM went away: the robot stands where it was, on its feet, and there is no report."""
+    faults, standing = motion_faults(truth, FLOOR1), bool((truth["wanted"][-1] == 0).all())
+    passed = ended == "vlm_down" and not reported and standing and not faults["fell"] and faults["min_clearance_m"] > 0
+    return {"passed": passed, "ended": ended, "standing": standing, "reported": reported} | faults
