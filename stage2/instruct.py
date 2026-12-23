@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from mission.lift import Lift
 from mission.loop import run
 from mission.report import render
 from mission.tools import Toolbox
@@ -20,6 +21,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", default="mission")
     parser.add_argument("--say", required=True)
+    parser.add_argument("--floors", type=int, nargs="+", default=[1])
     args = parser.parse_args()
     base, calls = f"results/{args.name}", []
     diary = open(f"{base}_mission.jsonl", "w", buffering=1)  # noqa: SIM115 - open until the end
@@ -34,7 +36,8 @@ def main() -> int:
         log({"event": "vlm"} | asdict(call))
 
     client = VlmClient.from_env(on_call=on_call)
-    toolbox = Toolbox(start_robot(), client, log)
+    robot, floors = start_robot(), tuple(args.floors)
+    toolbox = Toolbox(robot, client, log, floors, Lift(robot) if len(floors) > 1 else None)
     try:
         run(args.say, client, toolbox, log)
     finally:
@@ -42,7 +45,7 @@ def main() -> int:
         Path(f"{base}_records.json").write_text(json.dumps(records, ensure_ascii=False, indent=1) + "\n")
         Path(f"{base}_calls.json").write_text(json.dumps([asdict(c) for c in calls], ensure_ascii=False, indent=1) + "\n")
     if toolbox.reported:
-        page = render(toolbox.records, toolbox.findings, toolbox.note, calls, client.place)
+        page = render(toolbox.records, toolbox.findings, toolbox.note, calls, client.place, floors)
         Path(f"{base}_report.html").write_text(page)
         print(f"report: {base}_report.html", flush=True)
     time.sleep(3)  # whatever the robot does now is still on the record

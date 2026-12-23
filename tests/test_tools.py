@@ -1,7 +1,7 @@
 import pytest
 
 from mission.tools import Toolbox
-from tests.fakes import FakeRobot, ScriptedVlm
+from tests.fakes import FakeLift, FakeRobot, ScriptedVlm
 from vlm.client import VlmDown
 
 
@@ -164,3 +164,105 @@ def test_stage_2_still_offers_floor_1_only():
     assert set(offered["check_thermal"]["target"]["enum"]) == {"transformer_1", "transformer_2", "switchboard"}
     points = box().call("list_points", "{}")["points"]
     assert "elevator_call" not in str(points) and "switchgear" not in str(points)
+
+
+def two(robot=None, vlm=None, lift=None):
+    robot = robot or FakeRobot()
+    return Toolbox(robot, vlm or ScriptedVlm(), lambda event: None, floors=(1, 2), lift=lift or FakeLift(robot), press=robot.press)
+
+
+def test_two_floors_offer_more():
+    offered = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in two().schema}
+    assert offered.keys() == {"list_points", "go_to", "read_meter", "check_thermal", "capture", "report", "return_home",
+                              "change_floor", "press_button"}
+    assert {"switchgear_1", "home", "elevator"} <= set(offered["go_to"]["point"]["enum"])
+    assert "elevator_call" not in offered["go_to"]["point"]["enum"]
+    assert set(offered["change_floor"]["floor"]["enum"]) == {"1F", "2F"}
+    points = two().call("list_points", "{}")["points"]
+    assert {(p["point"], p["floor"]) for p in points} >= {("home", 1), ("switchgear_1", 2), ("elevator", 1), ("elevator", 2)}
+
+
+def test_one_floor_does_not_know_the_elevator():
+    assert box().call("change_floor", '{"floor": "2F"}')["reason"] == "bad_arguments"
+
+
+def test_a_point_on_the_other_floor_is_refused_without_moving():
+    tools = two()
+    result = tools.call("go_to", '{"point": "switchgear_1"}')
+    assert (result["ok"], result["reason"]) == (False, "other_floor") and tools.robot.did == [] and tools.records == []
+    assert tools.call("change_floor", '{"floor": "2F"}') == {"ok": True, "floor": "2F"}
+    assert tools.call("go_to", '{"point": "switchgear_1"}')["ok"]
+    assert tools.call("go_to", '{"point": "home"}')["reason"] == "other_floor"
+
+
+def test_a_meter_upstairs_is_read_there():
+    tools = two(vlm=ScriptedVlm(dials=[(6.6, "kV")]))
+    tools.call("change_floor", '{"floor": "2F"}')
+    result = at(tools, "switchgear_1").call("read_meter", '{"target": "switchgear_1_voltage"}')
+    assert result["value"] == 6.6 and not result["over_limit"]
+
+
+def test_nothing_but_the_elevator_moves_it_out_of_the_car():
+    robot = FakeRobot()
+    lift = FakeLift(robot, fails=["button_failed"], stays_in_car=True)
+    tools = two(robot, lift=lift)
+    assert tools.call("change_floor", '{"floor": "2F"}')["reason"] == "button_failed"
+    assert tools.call("go_to", '{"point": "transformer_1"}')["reason"] == "in_car" and robot.did == []
+    assert not any(r.target == "transformer_1" for r in tools.records)  # floor 1 was not given up
+    assert tools.call("change_floor", '{"floor": "2F"}')["ok"]
+
+
+def test_going_home_from_above_takes_the_elevator():
+    robot = FakeRobot()
+    tools = two(robot)
+    tools.call("change_floor", '{"floor": "2F"}')
+    assert tools.call("return_home", "{}")["ok"]
+    assert (robot.floor, robot.at) == (1, "home") and tools.lift.asked == [2, 1]
+
+
+def test_going_home_out_of_the_car_takes_the_elevator_too():
+    robot = FakeRobot()
+    tools = two(robot, lift=FakeLift(robot, fails=["button_failed"], stays_in_car=True))
+    tools.call("change_floor", '{"floor": "2F"}')
+    assert tools.call("return_home", "{}")["ok"] and robot.at == "home"
+
+
+def test_a_way_home_that_fails_says_why():
+    robot = FakeRobot()
+    tools = two(robot, lift=FakeLift(robot, fails=[None, "door_missed"]))
+    tools.call("change_floor", '{"floor": "2F"}')
+    assert tools.call("return_home", "{}")["reason"] == "door_missed" and robot.floor == 2
+
+
+def test_a_failed_ride_leaves_the_upper_floor_not_inspected_with_the_reason():
+    robot = FakeRobot()
+    tools = two(robot, lift=FakeLift(robot, fails=["door_missed"]))
+    assert tools.call("change_floor", '{"floor": "2F"}') == {"ok": False, "reason": "door_missed"}
+    assert {(r.kind, r.target, r.reason) for r in tools.records} == {
+        ("meter", "switchgear_1_voltage", "door_missed"), ("meter", "switchgear_2_temp", "door_missed"),
+        ("thermal", "switchgear_1", "door_missed"), ("thermal", "switchgear_2", "door_missed"),
+        ("thermal", "battery_rack", "door_missed")}  # fmt: skip
+
+
+def test_a_single_button_is_only_pressed_where_it_is():
+    robot = FakeRobot()
+    tools = two(robot)
+    assert tools.call("press_button", '{"button": "hall_call"}')["reason"] == "not_here"
+    assert tools.call("press_button", '{"button": "car_2F"}')["reason"] == "not_here"
+    robot.at = "elevator_call"
+    assert tools.call("press_button", '{"button": "hall_call"}')["ok"]
+    robot.at = "car"
+    assert tools.call("press_button", '{"button": "car_2F"}')["ok"]
+    assert robot.pressed == ["hall_1", "car_2"]
+
+
+def test_a_robot_that_lost_its_floor_does_not_walk():
+    robot = FakeRobot()
+    tools = two(robot)
+    robot.floor = robot.at = None
+    assert tools.call("go_to", '{"point": "home"}')["reason"] == "localization_lost"
+    assert tools.call("return_home", "{}")["reason"] == "localization_lost" and robot.did == []
+
+
+def test_floors_may_be_named_in_the_findings():
+    assert report(two(), "1階と2Fを点検し、開閉装置1も正常でした")["ok"]

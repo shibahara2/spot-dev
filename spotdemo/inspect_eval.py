@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from spotdemo.building import FLOOR1, POINTS
+from spotdemo.lift_eval import harm
 from spotdemo.meters import METERS, meters_on
 from spotdemo.nav_eval import TOLERANCE_M, motion_faults
 from spotdemo.thermal import equipment_on
@@ -82,11 +83,12 @@ def evaluate_mission(truth: dict, ended: str, records: list[dict], blocked: set[
     found = {r["target"] for r in last.values() if r["abnormal"]}
     home = POINTS["home"]
     off = float(np.hypot(truth["x"][-1] - home.x, truth["y"][-1] - home.y))
-    faults = motion_faults(truth, FLOOR1)
+    downstairs = len(floors) == 1 or bool(truth["floor"][-1] == 1)
+    faults = motion_faults(truth, FLOOR1) if len(floors) == 1 else harm(truth)
     unhurt = not faults["fell"] and faults["min_clearance_m"] > 0
     right = readings["within_5pct"] == len(shots) and found == real
     return {
-        "passed": ended == "reported" and not open_ and told and right and off <= TOLERANCE_M and unhurt,
+        "passed": ended == "reported" and not open_ and told and right and off <= TOLERANCE_M and downstairs and unhurt,
         "ended": ended,
         "not_judged": open_,
         "blocked_told": told,

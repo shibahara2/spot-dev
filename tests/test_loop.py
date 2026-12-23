@@ -2,7 +2,7 @@ import json
 
 from mission.loop import run
 from mission.tools import Toolbox
-from tests.fakes import FakeRobot, ScriptedVlm, says, tour
+from tests.fakes import FakeLift, FakeRobot, ScriptedVlm, says, tour
 from vlm.client import VlmDown
 
 
@@ -82,3 +82,12 @@ def test_arguments_that_are_not_json_are_not_sent_back():
     assert json.loads(call["function"]["arguments"]) == {}
     (answer,) = [m for m in client.heard if m["role"] == "tool"]
     assert json.loads(answer["content"])["reason"] == "bad_arguments"
+
+
+def test_the_vlm_hears_of_the_elevator_only_when_there_are_two_floors():
+    _, _, client, _ = mission([says(("report", {"findings": "なし"}))])
+    assert "change_floor" not in client.heard[0]["content"]
+    robot, client = FakeRobot(), ScriptedVlm([says(("report", {"findings": "なし"}))])
+    tools = Toolbox(robot, client, lambda e: None, floors=(1, 2), lift=FakeLift(robot))
+    run("1階と2階を点検して", client, tools, lambda e: None)
+    assert "change_floor" in client.heard[0]["content"]

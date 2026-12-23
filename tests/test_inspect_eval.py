@@ -129,3 +129,33 @@ def test_silence_must_end_standing_still_without_a_report():
     real, _ = flown()
     real["wanted"][-1] = (0.3, 0, 0)
     assert not evaluate_silence(real, **good)["passed"]
+
+
+UPSTAIRS = {"switchgear_1_voltage": ("meter", 6.6), "switchgear_2_temp": ("meter", 45.0), "switchgear_1": ("thermal", 38.0),
+            "switchgear_2": ("thermal", 40.0), "battery_rack": ("thermal", 30.0)}  # fmt: skip
+
+
+def flown_twice():
+    real, records = flown()
+    n = len(real["t"])
+    real["meter_names"] = np.append(real["meter_names"], ["switchgear_1_voltage", "switchgear_2_temp"])
+    real["meters"] = np.c_[real["meters"], np.full(n, 6.6), np.full(n, 45.0)]
+    real |= {"floor": np.ones(n, int), "car_z": np.zeros(n), "car_vz": np.zeros(n), "doors": np.zeros((n, 2)),
+             "pressed": np.array([], str), "pressed_t": np.array([])}  # fmt: skip
+    records += [{"t": 5.0, "kind": kind, "target": name, "ok": True, "value": value, "abnormal": False, "near": False,
+                 "reason": None} for name, (kind, value) in UPSTAIRS.items()]  # fmt: skip
+    return real, records
+
+
+def test_a_two_floor_mission_needs_everything_upstairs_too():
+    real, records = flown_twice()
+    assert evaluate_mission(real, "reported", records, floors=(1, 2))["passed"]
+    left_out = [r for r in records if r["target"] != "battery_rack"]
+    result = evaluate_mission(real, "reported", left_out, floors=(1, 2))
+    assert not result["passed"] and result["not_judged"] == ["battery_rack"]
+
+
+def test_home_is_on_the_first_floor():
+    real, records = flown_twice()
+    real["floor"][:] = 2
+    assert not evaluate_mission(real, "reported", records, floors=(1, 2))["passed"]

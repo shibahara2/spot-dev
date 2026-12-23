@@ -67,3 +67,22 @@ def test_a_value_near_the_limit_is_to_be_checked_whatever_comes_later():
     assert "要確認" in row(html, "変圧器1 温度計") and "80.0 °C" in row(html, "変圧器1 温度計")
     html = render([meter(80.0, near=True), meter(91.0, abnormal=True, t=9.0)], None, None, [], "GPU")
     assert "異常 1件" in html and "要確認 0件" in html
+
+
+def test_the_report_lists_both_floors():
+    above = meter(None, target="switchgear_1_voltage", ok=False, reason="door_missed", picture=None)
+    html = render([meter(), above], None, None, [], "GPU", floors=(1, 2))
+    assert html.index("1階</h") < html.index("変圧器1 温度計") < html.index("2階</h") < html.index("開閉装置1 電圧計")
+    assert "点検できず" in row(html, "開閉装置1 電圧計") and "door_missed" not in html
+    assert "未点検" in row(html, "蓄電池") and "点検報告書（1階、2階）" in html
+
+
+def test_one_floor_does_not_mention_the_other():
+    html = render([meter()], None, None, [], "GPU")
+    assert "2階" not in html and "開閉装置" not in html and "点検報告書（1階）" in html
+
+
+def test_every_reason_of_the_elevator_is_in_japanese():
+    for reason in ("button_failed", "panel_not_found", "door_missed", "door_timeout", "car_blocked", "wrong_floor", "exit_blocked"):
+        html = render([meter(None, ok=False, reason=reason)], None, None, [], "GPU")
+        assert reason not in html

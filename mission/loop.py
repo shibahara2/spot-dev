@@ -8,12 +8,17 @@ from vlm.check import check
 from vlm.client import VlmClient, VlmDown
 
 MAX_CALLS = 40
+MAX_CALLS_TWO_FLOORS = 70
 SYSTEM = (
     "あなたは変電所の巡視ロボットです。必ずtoolsだけで作業します。"
     "最初にlist_pointsで対象を確かめ、指示された範囲のすべての計器と設備を点検します。"
     "toolが失敗したら理由を見て、続けられる点検を続けます。値を推測しません。"
     "終わったら出発地点へ戻り、reportで所見を書きます。"
     "所見には数値を書かず、異常のあった対象、上限に近く確認が要る対象（near_limit）、点検できなかった対象を名前で挙げます。"
+)
+TWO_FLOORS = (
+    "点検対象は2つの階にあります。別の階へはchange_floorで移動し、1つの階の点検をすべて終えてから次の階へ移ります。"
+    "change_floorが失敗したら、もう一度試すか、行ける階の点検を終えて報告します。"
 )
 NUDGE = "報告書がまだです。toolsで続けてください。"
 
@@ -43,12 +48,13 @@ def _said(message: dict, turn: int) -> tuple[dict, list[tuple[str, str]]]:
 
 
 def run(instruction: str, client: VlmClient, toolbox: Toolbox, log: Callable[[dict], None],
-        max_calls: int = MAX_CALLS) -> str:  # fmt: skip
+        max_calls: int | None = None) -> str:  # fmt: skip
     """Returns how it ended: reported, tool_limit, no_report, vlm_down, no_vision, no_tools."""
     log({"event": "start", "instruction": instruction, "place": client.place, "model": client.model})
     problem = check(client)
     if problem:
         return _end(problem.split(":")[0], log, problem)
+    max_calls = max_calls or (MAX_CALLS if len(toolbox.floors) == 1 else MAX_CALLS_TWO_FLOORS)
     try:
         ended = _converse(instruction, client, toolbox, log, max_calls)
     except VlmDown as down:
@@ -66,7 +72,7 @@ def _end(ended: str, log: Callable[[dict], None], detail: str | None = None) -> 
 
 
 def _converse(instruction, client, toolbox, log, max_calls) -> str:
-    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instruction}]
+    messages = [{"role": "system", "content": SYSTEM + (TWO_FLOORS if len(toolbox.floors) > 1 else "")}, {"role": "user", "content": instruction}]
     used, nudged = 0, False
     while True:
         message, asked = _said(client.chat(messages, "mission", tools=toolbox.schema), len(messages))

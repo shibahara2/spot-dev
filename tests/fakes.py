@@ -5,12 +5,13 @@ import json
 import numpy as np
 
 from nav.watch import GoResult
-from spotdemo.thermal import EQUIPMENT, Scan
+from spotdemo.thermal import Scan, equipment_on
 
 
 class FakeRobot:
     def __init__(self, unreachable=(), hot=(), missing=()):
         self.at, self.did, self.stands, self.stowed = "home", [], [], True
+        self.floor, self.pressed = 1, []
         self.unreachable, self.hot, self.missing, self.falls_at = unreachable, hot, missing, None
         self._t, self.hand = 0.0, self
         self.fallen = False
@@ -26,6 +27,9 @@ class FakeRobot:
         reason = "fell" if self.fallen else "unreachable" if point in self.unreachable else None
         self.at = None if reason else point
         return GoResult(reason is None, reason, 1.0)
+
+    def press(self, button):
+        self.pressed.append(button)
 
     def aim(self, meter, stand_m):
         self.did.append(("aim", meter.name))
@@ -48,6 +52,25 @@ class FakeRobot:
         self.did.append(("scan", equipment.name))
         hottest = 92.0 if equipment.name in self.hot else equipment.surface_c
         return Scan(hottest, (1.0, 2.0, 1.5), 0.95, np.full((120, 160), hottest, np.float32))
+
+
+class FakeLift:
+    """Fails for these reasons one after the other (None: it works), and then works."""
+
+    def __init__(self, robot, fails=(), stays_in_car=False):
+        self.robot, self.fails, self.stays_in_car, self.asked, self.rides = robot, list(fails), stays_in_car, [], []
+
+    def change_floor(self, floor):
+        if self.robot.floor is None:
+            return "localization_lost"
+        self.asked.append(floor)
+        here, reason = self.robot.floor, self.fails.pop(0) if self.fails else None
+        if reason is None:
+            self.robot.floor, self.robot.at = floor, "elevator"
+        elif self.stays_in_car:
+            self.robot.at = "car"
+        self.rides.append({"from": here, "to": floor, "reason": reason})
+        return reason
 
 
 class ScriptedVlm:
@@ -89,7 +112,7 @@ def says(*calls, text=None):
 def tour(findings, skip=()):
     """The script of a VLM that inspects everything."""
     script = [says(("list_points", {}))]
-    for name in EQUIPMENT:
+    for name in equipment_on((1,)):
         if name in skip:
             continue
         script.append(says(("go_to", {"point": name})))

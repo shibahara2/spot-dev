@@ -29,6 +29,7 @@ from spotdemo.inspect_eval import (
     evaluate_silence,
     evaluate_thermal,
 )
+from spotdemo.lift_eval import evaluate_rides
 from spotdemo.nav_eval import Arrival, evaluate_patrol, load_truth, motion_faults
 from spotdemo.result import write_result
 from stage1.run import Session, SessionError, exit_cleanly_when_terminated, start_simulator
@@ -149,13 +150,15 @@ def mission(args) -> int:
     if args.cut_vlm_at:
         relay = Relay(os.environ.get("VLM_URL") or "http://localhost:8080/v1")
         os.environ["VLM_URL"] = relay.url
+    words += ["--elevator", "--car-at", str(args.car_at)] if len(args.floors) > 1 else []
     with Session(args.name, args.domain) as session:
         session.start_ros("nav", ["ros2", "launch", "nav/nav.launch.py"])
         start_simulator(session, "--seed", str(args.seed), "--camera", *words, gui=args.gui)
         if args.gui:
             rviz = ["rviz2", "-d", "nav/patrol.rviz", "--ros-args", "-p", "use_sim_time:=true"]
             session.start_ros("rviz", rviz, gui=True)
-        program = session.start_ros("mission", ["python3", "stage2/instruct.py", "--name", args.name, "--say", args.say])
+        program = session.start_ros("mission", ["python3", "stage2/instruct.py", "--name", args.name, "--say", args.say,
+                                                "--floors", *map(str, args.floors)])  # fmt: skip
         if relay:
             mark = f'"event": "tool", "name": "{args.cut_vlm_at}"'
             cut = cut_when(relay, lambda: diary.exists() and mark in diary.read_text(),
@@ -171,7 +174,10 @@ def mission(args) -> int:
         stood_from = max((e["t"] for e in events if "t" in e), default=None)
         result = evaluate_silence(truth, ended, report.exists(), cut, stood_from)
     else:
-        result = evaluate_mission(truth, ended, records, set(args.blocked))
+        result = evaluate_mission(truth, ended, records, set(args.blocked), tuple(args.floors))
+        if len(args.floors) > 1:  # every floor is reached and left again, so there are two rides or more
+            rides = evaluate_rides(truth, [e for e in events if e["event"] == "ride"])
+            result |= {"passed": result["passed"] and rides["passed"] and len(rides["rides"]) >= 2, "rides": rides["rides"]}
         result["boxes"] = len(truth["boxes"])
         result["passed"] = result["passed"] and report.exists() and result["boxes"] == len(args.box)
     if args.push_after is not None:
@@ -211,6 +217,8 @@ def main() -> int:
     parser.add_argument("--hot", action="append", default=[], metavar="EQUIPMENT=CELSIUS")
     parser.add_argument("--meter", action="append", default=[], metavar="NAME=VALUE")
     parser.add_argument("--say", default="1階の計器と設備を確認して、異常があれば報告して", help="the instruction")
+    parser.add_argument("--floors", type=int, nargs="+", default=[1], help="1 2: both, with the elevator")
+    parser.add_argument("--car-at", type=int, default=1, choices=[1, 2], help="the floor where the car waits")
     parser.add_argument("--push-after", type=float, help="knock the robot over; passes if the report says so")
     parser.add_argument("--cut-vlm-at", metavar="TOOL", help="lose the VLM once this tool is used; passes if it stops")
     parser.add_argument("--blocked", nargs="+", default=[], metavar="EQUIPMENT", help="must be reported as not reached")
