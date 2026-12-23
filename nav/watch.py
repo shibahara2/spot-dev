@@ -10,7 +10,7 @@ LOST_AFTER_S = 5.0
 class GoResult:
     ok: bool
     # unknown_point, unreachable, timeout, fell, localization_lost, off_target, still_moving, navigation_down,
-    # and from the robot: arm_failed
+    # and from the robot: arm_failed, in_car
     reason: str | None
     seconds: float
 

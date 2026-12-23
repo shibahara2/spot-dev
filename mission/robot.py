@@ -61,8 +61,9 @@ class SpotRobot:
     def __init__(self, navigator, hand, leaving: Callable[[str], None] = lambda point: None) -> None:
         """leaving(point) is called when the robot sets off from a point."""
         self.navigator, self.hand, self._leaving = navigator, hand, leaving
-        self.at: str | None = "home"
-        self._kin = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
+        self.at: str | None = "home"  # a point of this floor, or "car"
+        self.floor: int | None = 1  # None: it does not know
+        self.kin = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
         self._out = False
         self._dial: np.ndarray | None = None  # the dial found by aim(), in the base frame
 
@@ -70,6 +71,10 @@ class SpotRobot:
         return self.hand.now()
 
     def go_to(self, point: str) -> GoResult:
+        if self.at == "car":
+            return GoResult(False, "in_car", 0.0)
+        if self.floor is None:
+            return GoResult(False, "localization_lost", 0.0)
         if not self.stow():
             return GoResult(False, "fell" if self.hand.fallen else "arm_failed", 0.0)
         if self.at is not None:
@@ -84,8 +89,9 @@ class SpotRobot:
             self._out = False
         return not self._out
 
-    def _bring(self, position, direction) -> bool:
-        q = self._kin.look(position, direction)
+    def bring(self, position, direction) -> bool:
+        """Hold the hand camera there, looking that way (base frame)."""
+        q = self.kin.look(position, direction)
         if q is None:
             return False
         self._out = True
@@ -93,7 +99,7 @@ class SpotRobot:
 
     def _find(self, frame: Frame, expected: np.ndarray) -> tuple[Dial, np.ndarray] | None:
         """The dial in the picture and its centre in the base frame, given roughly where it is."""
-        camera = self._kin.camera(frame.q)
+        camera = self.kin.camera(frame.q)
         ahead = (np.linalg.inv(camera) @ np.r_[expected, 1])[:3]
         if ahead[0] < 0.1:
             return None
@@ -135,7 +141,7 @@ class SpotRobot:
         return "not_found"
 
     def _look(self, position, direction, expected) -> tuple[Dial, np.ndarray] | str | None:
-        if not self._bring(position, direction):
+        if not self.bring(position, direction):
             return "fell" if self.hand.fallen else "arm_failed"
         frame = self.hand.frame()
         return "camera_down" if frame is None else self._find(frame, expected)
@@ -155,12 +161,12 @@ class SpotRobot:
         try:
             for target in view_targets(equipment):
                 at = (np.linalg.inv(body) @ np.r_[target, 1])[:3]
-                if not self._bring(VIEW_FROM, at - VIEW_FROM):
+                if not self.bring(VIEW_FROM, at - VIEW_FROM):
                     return "fell" if self.hand.fallen else "arm_failed"
                 frame = self.hand.frame(thermal=True)
                 if frame is None:
                     return "camera_down"
-                camera = body @ self._kin.camera(frame.q)
+                camera = body @ self.kin.camera(frame.q)
                 depth = frame.depth[2::4, 2::4]
                 rays = HAND.rays()[2::4, 2::4]
                 points = np.where(np.isfinite(depth), depth, np.nan)[..., None] * rays @ camera[:3, :3].T + camera[:3, 3]
@@ -181,7 +187,7 @@ class SpotRobot:
         middle = meter.centre if meter else view_targets(EQUIPMENT[target])[1]
         try:
             at = (np.linalg.inv(body) @ np.r_[middle, 1])[:3]
-            if not self._bring(VIEW_FROM, at - VIEW_FROM):
+            if not self.bring(VIEW_FROM, at - VIEW_FROM):
                 return "fell" if self.hand.fallen else "arm_failed"
             frame = self.hand.frame(thermal=kind == "thermal")
             if frame is None:

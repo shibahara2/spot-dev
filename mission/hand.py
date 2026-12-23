@@ -6,7 +6,7 @@ import numpy as np
 import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import CameraInfo, Image, JointState
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Float32
 
 from mission.robot import Frame
 from spotdemo.arm_guard import LOWER, UPPER
@@ -39,6 +39,8 @@ class Hand:
         self.node.create_subscription(JointState, "joint_states", self._on_joints, 1)
         self.node.create_subscription(Bool, "robot/fallen", self._on_fallen, latched)
         self.node.create_subscription(CameraInfo, "hand/camera_info", self._on_info, 1)
+        self._push = 0.0
+        self.node.create_subscription(Float32, "hand/force", self._on_force, 1)
         for kind in ("rgb", "depth", "thermal"):
             self.node.create_subscription(Image, f"hand/{kind}", lambda m, kind=kind: self._on_image(kind, m), 1)
 
@@ -51,6 +53,9 @@ class Hand:
     def _on_info(self, message: CameraInfo) -> None:
         if abs(message.k[0] / HAND.focal_px - 1) > 0.01 or (message.width, message.height) != (HAND.width, HAND.height):
             self._wrong_camera = f"focal length {message.k[0]:.1f}, {message.width}x{message.height}"
+
+    def _on_force(self, message: Float32) -> None:
+        self._push = message.data
 
     def _on_image(self, kind: str, message: Image) -> None:
         self._latest[kind] = (_seconds(message.header.stamp), message)
@@ -74,7 +79,7 @@ class Hand:
         return self._t
 
     def _refresh(self) -> None:
-        for _ in range(8):  # one waiting message for each subscription, and then a new one
+        for _ in range(9):  # one waiting message for each subscription, and then a new one
             rclpy.spin_once(self.node, timeout_sec=0)
         last = self._t
         self._until(lambda: self._t > last, 2.0)
@@ -114,6 +119,20 @@ class Hand:
                 return True
             goal = np.clip(goal + (q - self._q), LOWER, UPPER)
         return bool(np.abs(self._q - q).max() < 2 * ARRIVED_RAD)
+
+    def force(self) -> float:
+        """Newtons at the hand, as of the last joints()."""
+        return self._push
+
+    def joints(self) -> tuple[float, np.ndarray]:
+        """Wait for the next joint angles, and return them with their time."""
+        before = self._t
+        self._until(lambda: self._t > before, 2.0)
+        return self._t, self._q.copy()
+
+    def follow(self, q) -> None:
+        """Send joint angles without waiting for the arm."""
+        self._goal.publish(JointState(name=list(ARM_JOINTS), position=np.asarray(q, dtype=float).tolist()))
 
     def frame(self, thermal: bool = False) -> Frame | None:
         """A picture and its depth, and on request the thermal picture, all taken after this call."""
