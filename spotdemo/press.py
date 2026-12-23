@@ -10,12 +10,12 @@ RETRACT_TIMEOUT_S = 5.0
 @dataclass(frozen=True)
 class PressConfig:
     standoff_m: float = 0.10
-    push_speed: float = 0.03
-    force_threshold_n: float = 5.0
+    push_speed: float = 0.015
+    force_threshold_n: float = 3.5  # the lamp needs 3 N, and at 6 N the button is at its stop
     force_abort_n: float = 40.0
     max_travel_m: float = 0.14
     reach_tol_m: float = 0.015
-    timeout_s: float = 15.0
+    timeout_s: float = 20.0
     contact_tol_m: float = 0.02  # contact further than this in front of the button is something else
 
 

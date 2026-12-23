@@ -31,7 +31,7 @@ def test_press_touches_and_retracts():
     c = PressController(B, N)
     out = run(c, wall_x=1.0, stiffness=2000)
     assert c.state == "DONE" and c.reason is None
-    assert 5.0 <= out.max_force < 40.0
+    assert 3.5 <= out.max_force < 40.0
     assert np.linalg.norm(out.tip - (B + 0.10 * N)) < 0.02
 
 
@@ -73,3 +73,24 @@ def test_contact_well_before_the_button_is_not_a_press():
     out = run(c, wall_x=0.896, stiffness=2000)
     assert (c.state, c.reason) == ("FAILED", "early_contact")
     assert out.end_force == 0.0
+
+
+def test_the_push_ends_before_the_button_reaches_its_stop():
+    """As measured: at the first touch the body sways forward by 10 mm, faster than any push, and it takes the arm
+    two ticks to answer. The button gives way like a spring for 10 mm, then it is hard; its lamp needs 5 mm."""
+    ctrl, tip, sway = PressController(B, N), B + 0.13 * N, 0.0
+    targets, felt, deepest, strongest = [tip, tip], 0.0, 0.0, 0.0
+    for i in range(3000):
+        targets.append(ctrl.update(i * DT, tip, felt))
+        if ctrl.state in ("DONE", "FAILED"):
+            break
+        step = targets[-3] - (tip - np.array([sway, 0.0, 0.0]))
+        tip = tip + step * min(1.0, 0.01 / max(np.linalg.norm(step), 1e-9))
+        depth = tip[0] - B[0]
+        if depth > 0 and sway < 0.010:
+            sway, tip = sway + 0.0009, tip + np.array([0.0009, 0.0, 0.0])
+            depth += 0.0009
+        felt = 600 * max(depth, 0.0) + 200_000 * max(depth - 0.010, 0.0)
+        deepest, strongest = max(deepest, depth), max(strongest, felt)
+    assert ctrl.state == "DONE"
+    assert deepest >= 0.005 and strongest < 6.0
