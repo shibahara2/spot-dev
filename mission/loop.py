@@ -18,10 +18,28 @@ SYSTEM = (
 NUDGE = "報告書がまだです。toolsで続けてください。"
 
 
-def _said(message: dict) -> dict:
-    """Only the parts of the server's message that belong in the next request."""
-    calls = message.get("tool_calls") or []
-    return {"role": "assistant", "content": message.get("content") or ""} | ({"tool_calls": calls} if calls else {})
+def _said(message: dict, turn: int) -> tuple[dict, list[tuple[str, str]]]:
+    """What of the server's message belongs in the next request, and the calls in it as (name, arguments).
+
+    Servers differ: an id may be missing, arguments may be an object. Arguments that are not JSON go back as {},
+    since a server that parses them again would refuse the whole conversation.
+    """
+    asked, clean = [], []
+    calls = message.get("tool_calls")
+    for i, call in enumerate(calls if isinstance(calls, list) else []):
+        call = call if isinstance(call, dict) else {}
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name, given = str(function.get("name") or "unknown"), function.get("arguments") or "{}"
+        given = given if isinstance(given, str) else json.dumps(given, ensure_ascii=False)
+        asked.append((name, given))
+        try:
+            sound = isinstance(json.loads(given), dict)
+        except ValueError:
+            sound = False
+        clean.append({"id": str(call.get("id") or f"call_{turn}_{i}"), "type": "function",
+                      "function": {"name": name, "arguments": given if sound else "{}"}})  # fmt: skip
+    said = {"role": "assistant", "content": message.get("content") or ""} | ({"tool_calls": clean} if clean else {})
+    return said, asked
 
 
 def run(instruction: str, client: VlmClient, toolbox: Toolbox, log: Callable[[dict], None],
@@ -51,20 +69,19 @@ def _converse(instruction, client, toolbox, log, max_calls) -> str:
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instruction}]
     used, nudged = 0, False
     while True:
-        message = _said(client.chat(messages, "mission", tools=toolbox.schema))
+        message, asked = _said(client.chat(messages, "mission", tools=toolbox.schema), len(messages))
         messages.append(message)
         if message["content"]:
             log({"event": "says", "text": message["content"]})
-        calls = message.get("tool_calls", [])
-        if not calls:
+        if not asked:
             if nudged:
                 return "no_report"
             nudged = True
             messages.append({"role": "user", "content": NUDGE})
-        for i, call in enumerate(calls):
+        for i, call in enumerate(message.get("tool_calls", [])):
             if i == 0:
                 used += 1
-                result = toolbox.call(call["function"]["name"], call["function"]["arguments"])
+                result = toolbox.call(*asked[0])
             else:
                 result = {"ok": False, "reason": "one_at_a_time"}
             content = json.dumps(result, ensure_ascii=False)

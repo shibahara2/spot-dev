@@ -59,3 +59,26 @@ def test_what_the_server_adds_to_a_message_is_not_sent_back():
     odd = says(("list_points", {})) | {"reasoning_content": "...", "refusal": None}
     _, _, client, _ = mission([odd, says(("report", {"findings": "なし"}))])
     assert all(m.keys() <= {"role", "content", "tool_calls", "tool_call_id"} for m in client.heard)
+
+
+def test_broken_calls_from_the_server_are_answered():
+    no_id, no_function = says(("list_points", {})), {"role": "assistant", "content": None, "tool_calls": [{"id": "x"}]}
+    del no_id["tool_calls"][0]["id"]
+    as_object = says(("go_to", {"point": "transformer_1"}))
+    as_object["tool_calls"][0]["function"]["arguments"] = {"point": "transformer_1"}
+    ended, tools, client, _ = mission([no_id, no_function, no_id, as_object, says(("report", {"findings": "なし"}))])
+    assert ended == "reported" and tools.robot.did == [("go_to", "transformer_1")]
+    asked = [c["id"] for m in client.heard for c in m.get("tool_calls", [])]
+    answers = [m for m in client.heard if m["role"] == "tool"]
+    assert asked == [m["tool_call_id"] for m in answers] and len(set(asked)) == 4
+    assert json.loads(answers[1]["content"])["reason"] == "bad_arguments"
+
+
+def test_arguments_that_are_not_json_are_not_sent_back():
+    """A server that parses them again would refuse the whole conversation."""
+    ended, _, client, _ = mission([says(("go_to", '{"point": "tra')), says(("report", {"findings": "なし"}))])
+    assert ended == "reported"
+    (call,) = [c for m in client.heard for c in m.get("tool_calls", [])]
+    assert json.loads(call["function"]["arguments"]) == {}
+    (answer,) = [m for m in client.heard if m["role"] == "tool"]
+    assert json.loads(answer["content"])["reason"] == "bad_arguments"

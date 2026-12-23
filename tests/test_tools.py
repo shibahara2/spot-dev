@@ -132,3 +132,16 @@ def test_a_failed_second_visit_does_not_hide_the_first():
     tools.robot.unreachable = ["transformer_2"]
     tools.call("go_to", '{"point": "transformer_2"}')
     assert [r.ok for r in tools.records] == [True]
+
+
+def test_a_later_failure_or_normal_value_does_not_hide_the_abnormal():
+    tools = at(box(FakeRobot(hot=["transformer_2"])), "transformer_2")
+    tools.call("check_thermal", '{"target": "transformer_2"}')
+    tools.robot.scan_thermal = lambda equipment: "timeout"
+    tools.call("check_thermal", '{"target": "transformer_2"}')
+    assert [r.target for r in tools.abnormal()] == ["transformer_2"]
+    assert report(tools, "異常はありません")["reason"] == "abnormal_not_mentioned"
+    del tools.robot.scan_thermal
+    tools.robot.hot = ()
+    tools.call("check_thermal", '{"target": "transformer_2"}')
+    assert [r.target for r in tools.abnormal()] == ["transformer_2"]

@@ -48,6 +48,35 @@ def _is_this_pc(host: str) -> bool:
     return False
 
 
+class _StayHere(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the key to another address."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+_open = urllib.request.build_opener(_StayHere).open
+
+
+def _read(reply, end: float) -> bytes:
+    """The whole body, unless it takes longer than until end: a timeout of the socket starts anew with every byte."""
+    parts = []
+    while part := reply.read1(65536):
+        parts.append(part)
+        if time.monotonic() > end:
+            raise TimeoutError("the reply took too long")
+    if reply.length:
+        raise http.client.IncompleteRead(b"", reply.length)
+    return b"".join(parts)
+
+
+def _reason(problem: urllib.error.HTTPError, end: float) -> str:
+    try:
+        return _read(problem, end).decode(errors="replace")
+    except (OSError, http.client.HTTPException):
+        return "(no text)"
+
+
 class VlmClient:
     def __init__(self, url: str, model: str, key: str | None = None, place: str | None = None,
                  timeout_s: float = 60.0, on_call: Callable[[Call], None] | None = None) -> None:  # fmt: skip
@@ -84,20 +113,20 @@ class VlmClient:
         start = time.monotonic()
         try:
             request = urllib.request.Request(f"{self._url}/chat/completions", data, headers)
-            with urllib.request.urlopen(request, timeout=self._timeout_s) as reply:
-                raw = reply.read()
+            with _open(request, timeout=self._timeout_s) as reply:
+                raw = _read(reply, start + self._timeout_s)
             answer = json.loads(raw)
             message, usage = answer["choices"][0]["message"], answer.get("usage") or {}
             message["role"]  # it may be null
         except urllib.error.HTTPError as problem:
-            error = f"HTTP {problem.code}: {problem.read(2000).decode(errors='replace')}"
+            error = f"HTTP {problem.code}: {_reason(problem, start + self._timeout_s)}"
         except (OSError, http.client.HTTPException) as problem:
             error = f"no answer: {problem}"
         except (ValueError, LookupError, TypeError, AttributeError):
-            error = f"not a chat completion: {raw[:200].decode(errors='replace')}"
+            error = f"not a chat completion: {raw.decode(errors='replace')}"
         if error and self._key:
             error = error.replace(self._key, "***")
-        error = error and error[:200]
+        error = error and error[:200]  # only now: a key cut in two would not be found
         if self._on_call:
             self._on_call(Call(purpose, self.place, self.model, time.monotonic() - start, len(data), len(raw),
                                usage.get("prompt_tokens"), usage.get("completion_tokens"), error))  # fmt: skip

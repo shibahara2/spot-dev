@@ -6,6 +6,7 @@ from html import escape
 from mission.tools import UNREAD, Record, label
 from spotdemo.meters import METERS
 from spotdemo.thermal import EQUIPMENT
+from spotdemo.verdict import deciding
 
 REASONS = {
     "not_found": "計器が見つからない",
@@ -64,7 +65,7 @@ def _pictures(records: list[Record]) -> str:
 
 def render(records: list[Record], findings: str | None, note: str | None, calls: list, place: str) -> str:
     """calls are vlm.client.Call; place names where the VLM runs."""
-    last = {(r.kind, r.target): r for r in records}
+    last = deciding(records)
     wanted = [("meter", name) for name in METERS] + [("thermal", name) for name in EQUIPMENT]
     rows = "".join(_row(*key, last.get(key)) for key in wanted)
     bad = sum(bool(last.get(k) and last[k].abnormal) for k in wanted)

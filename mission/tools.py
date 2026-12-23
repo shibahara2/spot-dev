@@ -10,6 +10,7 @@ from mission.robot import inspect_meter
 from spotdemo.building import POINTS
 from spotdemo.meters import METERS
 from spotdemo.thermal import EQUIPMENT, overheated, thermal_png
+from spotdemo.verdict import deciding
 
 FLOOR = 1
 POINT_LABELS = {"home": "出発地点", "elevator": "エレベーター前"} | {e.point: e.label for e in EQUIPMENT.values()}
@@ -159,9 +160,8 @@ class Toolbox:
         return {"ok": True}
 
     def abnormal(self) -> list[Record]:
-        """The abnormal ones among the last records of every target."""
-        last = {(r.kind, r.target): r for r in self.records if r.kind != "photo"}
-        return [r for r in last.values() if r.abnormal]
+        """The records that make a target abnormal."""
+        return [r for r in deciding(self.records).values() if r.abnormal]
 
     def _report(self, findings: str) -> dict:
         problem = self._objection(findings)

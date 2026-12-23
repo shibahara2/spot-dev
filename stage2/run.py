@@ -128,11 +128,24 @@ class Relay:
             s.close()
 
 
+def cut_when(relay, used, over, timeout: float) -> bool:
+    """Cut the relay as soon as used() says so; False if over() came first."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if used():
+            relay.cut()
+            return True
+        if over():
+            break
+        time.sleep(0.2)
+    return False
+
+
 def mission(args) -> int:
     words = [w for flag, values in (("--hot", args.hot), ("--meter", args.meter)) for v in values for w in (flag, v)]
     words += [word for box in args.box for word in ("--box", *box)]
     words += [] if args.push_after is None else ["--push-after", str(args.push_after)]
-    relay, diary = None, RESULTS / f"{args.name}_mission.jsonl"
+    relay, cut, diary = None, False, RESULTS / f"{args.name}_mission.jsonl"
     if args.cut_vlm_at:
         relay = Relay(os.environ.get("VLM_URL") or "http://localhost:8080/v1")
         os.environ["VLM_URL"] = relay.url
@@ -142,14 +155,11 @@ def mission(args) -> int:
         if args.gui:
             rviz = ["rviz2", "-d", "nav/patrol.rviz", "--ros-args", "-p", "use_sim_time:=true"]
             session.start_ros("rviz", rviz, gui=True)
-        session.start_ros("mission", ["python3", "stage2/instruct.py", "--name", args.name, "--say", args.say])
-        end = time.monotonic() + args.timeout
-        while relay and time.monotonic() < end:
-            session.check()
-            if diary.exists() and f'"name": "{args.cut_vlm_at}"' in diary.read_text():
-                relay.cut()
-                break
-            time.sleep(0.2)
+        program = session.start_ros("mission", ["python3", "stage2/instruct.py", "--name", args.name, "--say", args.say])
+        if relay:
+            mark = f'"event": "tool", "name": "{args.cut_vlm_at}"'
+            cut = cut_when(relay, lambda: diary.exists() and mark in diary.read_text(),
+                           lambda: session.check() or program.poll() is not None, args.timeout)  # fmt: skip
         session.wait("mission", args.timeout)
         session.stop("sim")
     events = [json.loads(line) for line in diary.read_text().splitlines()]
@@ -158,7 +168,8 @@ def mission(args) -> int:
     records = json.loads((RESULTS / f"{args.name}_records.json").read_text())
     calls = json.loads((RESULTS / f"{args.name}_calls.json").read_text())
     if args.cut_vlm_at:
-        result = evaluate_silence(truth, ended, report.exists())
+        stood_from = max((e["t"] for e in events if "t" in e), default=None)
+        result = evaluate_silence(truth, ended, report.exists(), cut, stood_from)
     else:
         result = evaluate_mission(truth, ended, records, set(args.blocked))
         result["boxes"] = len(truth["boxes"])

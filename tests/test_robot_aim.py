@@ -6,13 +6,14 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from mission.robot import Frame, SpotRobot
+from mission.robot import Frame, SpotRobot, inspect_meter
 from nav.watch import GoResult
 from spotdemo.arm_kin import LOOK, STOW, ArmKinematics
 from spotdemo.building import FLOOR1
 from spotdemo.camera import HAND
 from spotdemo.meters import METERS, RIM, draw_dial
 from spotdemo.thermal import EQUIPMENT, overheated, thermal_image
+from tests.fakes import ScriptedVlm
 
 KIN = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
 METER = METERS["transformer_1_temp"]
@@ -139,3 +140,28 @@ def test_a_front_that_was_hardly_seen_gets_no_verdict():
     assert r.scan_thermal(EQUIPMENT["transformer_2"]) == "camera_down"
     r = SpotRobot(Navigator(base(7.0, 8.4, -90)), ThermalHand(base(7.0, 6.8, -90)))  # quite lost
     assert r.scan_thermal(EQUIPMENT["transformer_2"]) == "not_seen"
+
+
+class Photographer:
+    """Finds the meter at once and hands out these photos, one after the other."""
+
+    def __init__(self, *photos):
+        self.photos = list(photos)
+
+    def aim(self, meter, stand_m):
+        return None
+
+    def dial_photo(self):
+        return self.photos.pop(0)
+
+    def stow(self):
+        return True
+
+
+def test_one_photo_never_counts_as_two():
+    reading, _ = inspect_meter(Photographer(b"a", None, None), ScriptedVlm(), METER)
+    assert not reading.ok
+    # Two photos that disagree, and then no new one from closer: the old one must not be read again.
+    vlm = ScriptedVlm(dials=[(20, "°C"), (62, "°C"), (62, "°C")])
+    reading, photo = inspect_meter(Photographer(b"a", b"b", None, None), vlm, METER)
+    assert not reading.ok and photo == b"b"  # which the report still shows

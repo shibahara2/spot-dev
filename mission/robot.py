@@ -197,8 +197,9 @@ def inspect_meter(robot: SpotRobot, client: VlmClient, meter: Meter) -> tuple[Re
 
     def take() -> bytes | None:
         nonlocal photo
-        photo = robot.dial_photo() or photo
-        return photo
+        new = robot.dial_photo()
+        photo = new or photo  # for the report; the VLM must never get the same one twice
+        return new
 
     try:
         for stand in STANDS_M:

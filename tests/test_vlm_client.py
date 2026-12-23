@@ -22,9 +22,13 @@ class FakeServer:
     def __init__(self):
         self.status, self.body, self.delay = 200, json.dumps(ANSWER).encode(), 0.0
         self.headers, self.request, self.promise = {}, None, None
+        self.linger, self.drip, self.location = 0.0, 0.0, None
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # what a redirected POST becomes
+                outer.headers = dict(self.headers)
+
             def do_POST(self):
                 outer.headers = dict(self.headers)
                 outer.path = self.path
@@ -34,8 +38,15 @@ class FakeServer:
                     self.send_response(outer.status)
                     if outer.promise:
                         self.send_header("Content-Length", str(outer.promise))
+                    if outer.location:
+                        self.send_header("Location", outer.location)
                     self.end_headers()
-                    self.wfile.write(outer.body)
+                    for i in range(len(outer.body) if outer.drip else 0):
+                        self.wfile.write(outer.body[i : i + 1])
+                        time.sleep(outer.drip)
+                    if not outer.drip:
+                        self.wfile.write(outer.body)
+                    time.sleep(outer.linger)
                 except OSError:
                     pass  # the client has given up
 
@@ -120,3 +131,40 @@ def test_place(monkeypatch):
     monkeypatch.setenv("VLM_URL", "http://localhost:9/v1")
     monkeypatch.setenv("VLM_PLACE", "GPUサーバー")
     assert VlmClient.from_env().place == "GPUサーバー"
+
+
+def test_an_error_whose_text_never_comes_is_vlm_down(server):
+    server.status, server.body, server.promise, server.linger = 500, b"", 100, 1.5
+    calls = []
+    with pytest.raises(VlmDown, match="HTTP 500"):
+        VlmClient(server.url, "m", timeout_s=0.3, on_call=calls.append).chat(HELLO, "test")
+    assert "500" in calls[0].error
+
+
+def test_a_reply_that_only_trickles_in_is_given_up(server):
+    server.drip = 0.1
+    start = time.monotonic()
+    with pytest.raises(VlmDown):
+        VlmClient(server.url, "m", timeout_s=0.5).chat(HELLO, "test")
+    assert time.monotonic() - start < 1.5
+
+
+@pytest.mark.parametrize("status", [200, 401])
+def test_no_part_of_the_key_is_left_where_the_text_is_cut(server, status):
+    key = "k3y-" + "0123456789abcdef" * 3
+    for before in range(120, 200, 7):
+        server.status, server.body = status, b"x" * before + key.encode()
+        with pytest.raises(VlmDown) as error:
+            VlmClient(server.url, "m", key=key).chat(HELLO, "test")
+        assert key[:8] not in str(error.value)
+
+
+def test_the_key_does_not_follow_a_redirect(server):
+    other = FakeServer()
+    try:
+        server.status, server.location = 302, other.url + "/chat/completions"
+        with pytest.raises(VlmDown, match="302"):
+            VlmClient(server.url, "m", key="s3cret").chat(HELLO, "test")
+        assert other.headers == {}
+    finally:
+        other.close()

@@ -47,3 +47,15 @@ def test_the_vlm_cannot_inject_html():
 def test_it_says_what_is_not_real():
     html = render([], None, None, [], "GPU")
     assert "シミュレーション" in html and "擬似" in html
+
+
+def test_an_abnormal_value_stays_whatever_comes_later():
+    hot = meter(91.0, abnormal=True)
+    for later in (meter(None, ok=False, reason="timeout", t=9.0), meter(None, reason="unreadable", t=9.0), meter(62.0, t=9.0)):
+        html = render([hot, later], None, None, [], "GPU")
+        assert "異常 1件" in html and "91.0 °C" in row(html, "変圧器1 温度計")
+
+
+def test_a_value_stays_when_a_later_reading_fails():
+    html = render([meter(50.0), meter(None, reason="disagree", t=9.0)], None, None, [], "GPU")
+    assert "50.0 °C" in row(html, "変圧器1 温度計")

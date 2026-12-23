@@ -111,10 +111,21 @@ def test_a_blocked_point_must_be_told_and_the_rest_inspected():
     assert not evaluate_mission(real, "reported", records, blocked={"switchboard"})["passed"]
 
 
+def test_an_abnormal_record_counts_even_when_a_later_one_failed():
+    real, records = flown()
+    hot = next(r for r in records if r["target"] == "transformer_2")
+    records.append(hot | {"t": 9.0, "ok": False, "value": None, "abnormal": False, "reason": "timeout"})
+    assert evaluate_mission(real, "reported", records)["passed"]
+
+
 def test_silence_must_end_standing_still_without_a_report():
     real, _ = flown()
-    assert evaluate_silence(real, "vlm_down", reported=False)["passed"]
-    assert not evaluate_silence(real, "vlm_down", reported=True)["passed"]
-    assert not evaluate_silence(real, "reported", reported=False)["passed"]
+    good = {"ended": "vlm_down", "reported": False, "cut": True, "stood_from": 50.0}
+    assert evaluate_silence(real, **good)["passed"]
+    for fault in ({"reported": True}, {"ended": "reported"}, {"cut": False}, {"stood_from": None}):
+        assert not evaluate_silence(real, **(good | fault))["passed"]
+    real["x"][800:] += 0.2  # it goes on after the last tool
+    assert not evaluate_silence(real, **good)["passed"]
+    real, _ = flown()
     real["wanted"][-1] = (0.3, 0, 0)
-    assert not evaluate_silence(real, "vlm_down", reported=False)["passed"]
+    assert not evaluate_silence(real, **good)["passed"]

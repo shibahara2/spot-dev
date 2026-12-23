@@ -1,6 +1,7 @@
 """Judge an inspection from the simulator's record of what was really there. No simulator needed."""
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -8,9 +9,11 @@ from spotdemo.building import FLOOR1, POINTS
 from spotdemo.meters import METERS
 from spotdemo.nav_eval import TOLERANCE_M, motion_faults
 from spotdemo.thermal import EQUIPMENT
+from spotdemo.verdict import deciding
 
 LIMIT_PCT = 5.0  # requirement R5
 MAX_UNREADABLE = 1 / 8
+STOOD_M = 0.05  # what a standing robot may drift
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,7 @@ def evaluate_mission(truth: dict, ended: str, records: list[dict], blocked: set[
 
     blocked names equipment that the robot could not reach: it must be recorded as failed, with a reason.
     """
-    last = {(r["kind"], r["target"]): r for r in records if r["kind"] != "photo"}
+    last = {key: vars(r) for key, r in deciding([SimpleNamespace(**r) for r in records]).items()}
     wanted = {("meter", m.name): m.point for m in METERS.values()} | {("thermal", e.name): e.point for e in EQUIPMENT.values()}
     open_ = [name for (kind, name), point in wanted.items() if point not in blocked
              and (last.get((kind, name)) or {}).get("value") is None]  # fmt: skip
@@ -92,8 +95,16 @@ def evaluate_mission(truth: dict, ended: str, records: list[dict], blocked: set[
     } | faults
 
 
-def evaluate_silence(truth: dict, ended: str, reported: bool) -> dict:
-    """Judge a run whose VLM went away: the robot stands where it was, on its feet, and there is no report."""
-    faults, standing = motion_faults(truth, FLOOR1), bool((truth["wanted"][-1] == 0).all())
-    passed = ended == "vlm_down" and not reported and standing and not faults["fell"] and faults["min_clearance_m"] > 0
-    return {"passed": passed, "ended": ended, "standing": standing, "reported": reported} | faults
+def evaluate_silence(truth: dict, ended: str, reported: bool, cut: bool, stood_from: float | None) -> dict:
+    """Judge a run whose VLM was cut off: the robot stands where it was, on its feet, and there is no report.
+
+    stood_from is the simulation time of the last thing a tool did.
+    """
+    faults, standing, drift = motion_faults(truth, FLOOR1), bool((truth["wanted"][-1] == 0).all()), None
+    if stood_from is not None:
+        after = truth["t"] >= stood_from
+        x, y = truth["x"][after], truth["y"][after]
+        drift = float(np.hypot(x - x[0], y - y[0]).max()) if len(x) else None
+    stayed = standing and drift is not None and drift <= STOOD_M
+    passed = cut and ended == "vlm_down" and not reported and stayed and not faults["fell"] and faults["min_clearance_m"] > 0
+    return {"passed": bool(passed), "ended": ended, "cut": cut, "standing": standing, "drift_m": drift, "reported": reported} | faults
