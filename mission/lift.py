@@ -74,6 +74,7 @@ class Lift:
         self._press = press or (lambda button: press_button(robot, button))
         self._fits = fits or fits_from_files()
         self._end, self._track = 0.0, None
+        self._before: Pose2D | None = None  # the odometry when the last scan began
         self.rides: list[dict] = []  # what was tried: from, to, reason, begun, t, and where it believes to be
 
     def change_floor(self, floor: int) -> str | None:
@@ -86,6 +87,7 @@ class Lift:
             return "localization_lost"
         if robot.floor == floor and robot.at != "car":
             return None
+        self._nav.catch_up()
         here, begun = robot.floor, self._nav.now()
         reason = self._change(floor)
         t, at = self._nav.now(), self._nav.pose()
@@ -120,7 +122,12 @@ class Lift:
             raise _Failed("localization_lost")
         if self._nav.fallen:
             raise _Failed("fell")
-        return seen
+        scan, odom, self._before = seen
+        return scan, odom
+
+    def _watch(self, watch: DoorWatch, scan: np.ndarray, odom: Pose2D) -> str:
+        """What the door does by this scan."""
+        return watch.update(self._nav.now(), door_gap(scan, self._track.now(odom), self._track.now(self._before)))
 
     def _stop(self) -> None:
         self._nav.drive(0.0, 0.0, 0.0)
@@ -136,6 +143,7 @@ class Lift:
 
     def _push(self, button: str) -> None:
         reason = self._press(button)
+        self._nav.catch_up()  # it did not listen meanwhile
         if reason:
             raise _Failed(reason)
 
@@ -144,7 +152,7 @@ class Lift:
         until = self._nav.now() + DOOR_S
         while self._nav.now() < until:
             scan, odom = self._look()
-            if watch.update(self._nav.now(), door_gap(scan, self._track.now(odom))) == state:
+            if self._watch(watch, scan, odom) == state:
                 return True
         return False
 
@@ -177,7 +185,7 @@ class Lift:
         """After the door has begun to move: whether it opens again. A shut door has to be called."""
         while True:
             scan, odom = self._look()
-            state = watch.update(self._nav.now(), door_gap(scan, self._track.now(odom)))
+            state = self._watch(watch, scan, odom)
             if state != "moving":
                 return state == "open"
 
@@ -188,9 +196,10 @@ class Lift:
         if place is None or not car_is_free(scan, place):
             raise _Failed("car_blocked")
         self._track = _Track(place, odom)
+        watch.seen_from_elsewhere(door_gap(scan, place))
         while True:
             at = self._track.now(odom)
-            state = watch.update(self._nav.now(), door_gap(scan, at)) if at.x < LINE_X - NOSE_M else "in"
+            state = self._watch(watch, scan, odom) if at.x < LINE_X - NOSE_M else "in"
             if state not in ("open", "in"):
                 self._stop()
                 self._back_to_the_hall()

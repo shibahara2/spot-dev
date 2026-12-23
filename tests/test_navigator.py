@@ -77,3 +77,45 @@ def test_navigation_that_dies_on_the_way_is_reported(robot):
     handle.cancel_goal_async.return_value.done.return_value = False
     robot.wait_until_still = lambda: True
     assert robot.go_to("home").reason == "navigation_down"
+
+
+@pytest.fixture
+def listening(robot):
+    """The clock is only as new as the last message that was taken in; each spin takes one."""
+    import nav.navigator as module
+
+    inbox = []
+    type(robot).now = lambda self: self.clock
+
+    def spin(node, timeout_sec):
+        if inbox:
+            inbox.pop(0)()
+
+    module.rclpy.spin_once = spin
+    robot.inbox = inbox
+    robot.tick = lambda t: inbox.append(lambda: setattr(robot, "clock", t))
+    robot._odoms.append((66.0, "there"))
+    return robot
+
+
+def test_time_in_which_nobody_listened_is_not_silence_of_the_lidar(listening):
+    listening.clock = 50.0
+    listening.tick(66.0)  # the arm pressed a button for 16 s
+    listening.tick(66.1)
+    listening.inbox.append(lambda: setattr(listening, "_scan", (66.1, "ranges")))
+    assert listening.scan() == ("ranges", "there", "there")
+
+
+def test_a_silent_lidar_is_noticed(listening):
+    listening.clock = 50.0
+    for i in range(100):
+        listening.tick(50.0 + 0.05 * i)
+    assert listening.scan() is None and listening.clock < 54
+
+
+def test_catching_up_brings_the_clock_to_the_present(listening):
+    listening.clock = 50.0
+    listening.inbox.append(lambda: None)
+    listening.tick(66.0)
+    listening.catch_up()
+    assert listening.now() == 66.0

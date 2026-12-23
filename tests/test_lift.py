@@ -67,6 +67,9 @@ class FakeNavigator:
     def now(self):
         return self.world.t
 
+    def catch_up(self):
+        pass
+
     def pose(self):
         at = self.world.at
         return Pose2D(at.x + 0.04, at.y - 0.03, at.yaw + 0.02)
@@ -77,7 +80,7 @@ class FakeNavigator:
         turned = 0.7  # the odometry's frame is another one
         c, s = np.cos(turned), np.sin(turned)
         odom = Pose2D(3 + at.x * c - at.y * s, -2 + at.x * s + at.y * c, wrap(at.yaw + turned))
-        return ideal_scan(at, self.world.boxes()) + self.world.rng.normal(0, 0.01, 720), odom
+        return ideal_scan(at, self.world.boxes()) + self.world.rng.normal(0, 0.01, 720), odom, odom  # all beams at once
 
     def drive(self, vx, vy, wz):
         self.world.speed = (vx, vy, wz)

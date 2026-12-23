@@ -35,8 +35,10 @@ from spotdemo.pose import to_map, to_matrix, to_quat, to_rpy
 STILL_S = 1.0  # standing this long counts as having stopped
 START_SIGMA_M, START_SIGMA_RAD = 0.4, 0.25  # how rough the pose given to start() may be
 RIDE_SIGMA_M, RIDE_SIGMA_RAD = 0.15, 0.10  # and the one given to use_floor()
+ROUND_S = 0.1  # the lidar goes round once in this time
 SCAN_S = 3.0  # simulated seconds without a scan
 SILENCE_S = 30.0  # real seconds
+CATCH_UP_S = 2.0  # real seconds
 MAPS = REPO / "maps"
 SETTLE_S = 5.0
 ANSWER_S = 10.0  # real seconds Nav2 may take to answer; a dead one never does
@@ -148,15 +150,24 @@ class Navigator:
         body = self.body_in_building()
         return None if body is None else Pose2D(float(body[0, 3]), float(body[1, 3]), math.atan2(body[1, 0], body[0, 0]))
 
-    def scan(self) -> tuple[np.ndarray, Pose2D] | None:
-        """The next flat scan, and the odometry of its moment; None when the lidar is silent."""
-        self._scan, begun, wall = None, self.now(), time.monotonic()
-        while self._scan is None or not self._odoms:
-            if self.now() - begun > SCAN_S or time.monotonic() - wall > SILENCE_S:
-                return None
+    def catch_up(self) -> None:
+        """Bring the clock to the present after a time in which nobody listened: it moves only with the messages."""
+        before, wall = self.now(), time.monotonic()
+        while self.now() == before and time.monotonic() - wall < CATCH_UP_S:
             rclpy.spin_once(self._nav, timeout_sec=0.05)
+
+    def scan(self) -> tuple[np.ndarray, Pose2D, Pose2D] | None:
+        """The next flat scan, and the odometry of its end and of its beginning; None when the lidar is silent."""
+        self._scan, waited, wall = None, 0.0, time.monotonic()
+        while self._scan is None or not self._odoms:
+            if waited > SCAN_S or time.monotonic() - wall > SILENCE_S:
+                return None
+            before = self.now()
+            rclpy.spin_once(self._nav, timeout_sec=0.05)
+            waited += min(self.now() - before, 0.5)  # a leap is time in which nobody listened, such as during a push
         t, ranges = self._scan
-        return ranges, min(self._odoms, key=lambda o: abs(o[0] - t))[1]
+        end, begin = (min(self._odoms, key=lambda o: abs(o[0] - moment))[1] for moment in (t, t - ROUND_S))
+        return ranges, end, begin
 
     def drive(self, vx: float, vy: float, wz: float) -> None:
         """Steer directly. The simulator stops the robot 0.4 s after the last command; Nav2 must have no goal."""
@@ -183,6 +194,7 @@ class Navigator:
 
     def body_in_building(self) -> np.ndarray | None:
         """4x4 pose of the body by the robot's own estimate, in building coordinates."""
+        self.catch_up()
         end = self.now() + 0.5  # the transforms of the time in which nobody listened come first
         while self.now() < end:
             rclpy.spin_once(self._nav, timeout_sec=0.05)
@@ -204,6 +216,7 @@ class Navigator:
 
     def go_to(self, point: str, timeout_s: float = 180.0) -> GoResult:
         """Walk to a registered point on this floor. ok means that the robot stands there, on its feet."""
+        self.catch_up()
         start = self.now()
         points = FLOORS[self.floor].points
         if point not in points:

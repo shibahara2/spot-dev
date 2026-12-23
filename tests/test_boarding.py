@@ -137,3 +137,57 @@ def test_someone_behind_the_robot_is_seen_before_it_backs_out():
         at = off(IN_CAR, rng, 0.12, 5)
         assert way_out_is_free(scan_at(at, around(2, 1.2), rng), at)
         assert not way_out_is_free(scan_at(at, around(2, 1.2, person), rng), at)
+
+
+def test_a_first_step_that_turns_the_body_does_not_look_like_a_closing_door():
+    """As recorded in Isaac Sim: the odometry is up to 0.07 rad behind the scan for a moment."""
+    rng = np.random.default_rng(8)
+    for turn in (-0.07, 0.07):
+        watch = DoorWatch()
+        for i in range(12):
+            at = Pose2D(14.55 + 0.003 * i, 5.07, 0.02 + (turn if i > 7 else 0.0))
+            believed = Pose2D(at.x, at.y, 0.02)
+            state = watch.update(i * 0.1, door_gap(scan_at(at, around(1, 1.2), rng), believed))
+            assert i < 6 or state == "open", (turn, i)
+
+
+def swept(boxes, before, now, rng):
+    """A scan of a lidar that goes round clockwise from straight ahead while the body turns, in 36 steps."""
+    seen = np.empty(720)
+    for k in range(36):
+        part = (k + 0.5) / 36
+        at = Pose2D(now.x, now.y, before.yaw + part * (now.yaw - before.yaw))
+        beams = (np.arange(k * 20, k * 20 + 20)[::-1] * -1 + 359) % 720
+        seen[beams] = scan_at(at, boxes, rng)[beams]
+    return seen
+
+
+def first_steps(rng, closing):
+    """States of the watch from standing to walking, swinging by 0.12 rad as recorded in Isaac Sim."""
+    watch, states, yaws = DoorWatch(), [], [0.0] * 8 + [0.03, 0.08, 0.09, 0.05, -0.01, -0.03] + [-0.03] * 6
+    for i in range(1, len(yaws)):
+        before, now = Pose2D(14.55, 5.05, yaws[i - 1]), Pose2D(14.55, 5.05, yaws[i])
+        width = 1.2 - (0.04 * max(0, i - 8) if closing else 0.0)
+        gap = door_gap(swept(around(1, width), before, now, rng), now, before)
+        states.append(watch.update(i * 0.1, gap))
+    return states
+
+
+def test_a_first_step_that_turns_the_body_does_not_smear_the_door_shut():
+    for seed in range(20):
+        assert set(first_steps(np.random.default_rng(seed), closing=False)[6:]) == {"open"}
+
+
+def test_a_door_that_closes_during_the_first_step_is_still_noticed():
+    for seed in range(20):
+        states = first_steps(np.random.default_rng(seed), closing=True)
+        assert "open" not in states[12:]  # half a second after it began, 20 cm of 120 gone
+
+
+def test_a_better_idea_of_the_place_is_not_a_closing_door():
+    """Seen from another place the same door is a little narrower; what counts is how it goes on from there."""
+    watch = DoorWatch()
+    for i in range(8):
+        watch.update(i * 0.1, 1.21)
+    watch.seen_from_elsewhere(1.17)
+    assert watch.update(0.8, 1.14) == "open" and watch.update(0.9, 1.11) == "moving"

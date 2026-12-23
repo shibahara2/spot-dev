@@ -12,6 +12,7 @@ from spotdemo.odometry import wrap
 from spotdemo.scan import scan_points
 
 SILL_X = 16.2  # the far side of the wall; a beam that gets past it went through
+ASIDE_M = 0.25  # a wrong heading moves the gap aside by so much; what is there otherwise is wall
 OPEN_M, SHUT_M, SHRUNK_M, STEADY_S = 1.1, 0.1, 0.05, 0.5
 WALL_MARGIN_M = 0.10
 HALL_X = 13.75  # the robot's tail gets no further when it backs out to its place before the elevator
@@ -32,18 +33,27 @@ def to_building(points: np.ndarray, pose: Pose2D) -> np.ndarray:
     return points @ np.array([[c, s], [-s, c]]) + (pose.x, pose.y)
 
 
-def door_gap(scan: np.ndarray, pose: Pose2D) -> float:
-    """Width of the widest gap in the doorway, for a robot in front of it or in the car."""
-    angle = pose.yaw - np.pi + np.arange(len(scan)) * 2 * np.pi / len(scan)
+def door_gap(scan: np.ndarray, pose: Pose2D, before: Pose2D | None = None) -> float:
+    """Width of the widest gap in the doorway, for a robot in front of it or in the car.
+
+    before is the pose one scan earlier, for a robot that moves. The lidar goes round clockwise in the time between, and
+    its first and last beams meet straight ahead: without this, a turn smears one side of the doorway by centimetres.
+    """
+    beam = -np.pi + np.arange(len(scan)) * 2 * np.pi / len(scan)
+    before = before or pose
+    since = np.where(beam < 0, -beam, 2 * np.pi - beam) / (2 * np.pi)  # 0: as old as before, 1: as new as pose
+    x, y = before.x + since * (pose.x - before.x), before.y + since * (pose.y - before.y)
+    angle = beam + before.yaw + since * wrap(pose.yaw - before.yaw)
     inwards = pose.x < SILL_X
     towards = np.cos(angle) if inwards else -np.cos(angle)
-    angle, seen, towards = angle[towards > 0.2], scan[towards > 0.2], towards[towards > 0.2]
-    depth = SILL_X - pose.x if inwards else pose.x - DOOR_X
+    depth = SILL_X - x if inwards else x - DOOR_X
+    ahead = towards > 0.2
+    angle, towards, depth, y, seen = angle[ahead], towards[ahead], depth[ahead], y[ahead], scan[ahead]
     # where a beam leaves the doorway: there the wall's thickness hides nothing more
-    crossing = pose.y + depth * np.sin(angle) / towards
+    crossing = y + depth * np.sin(angle) / towards
     order = np.argsort(crossing)
     crossing, through = crossing[order], (seen * towards > depth + 0.05)[order]
-    inside = (crossing > DOOR_Y[0]) & (crossing < DOOR_Y[1])
+    inside = (crossing > DOOR_Y[0] - ASIDE_M) & (crossing < DOOR_Y[1] + ASIDE_M)
     crossing, through = crossing[inside], through[inside]
     widest, begin = 0.0, None
     step = float(np.median(np.diff(crossing))) if len(crossing) > 1 else 0.0
@@ -70,6 +80,10 @@ class DoorWatch:
         if self._wide_since is None:
             self._wide_since = t
         return "open" if t - self._wide_since >= STEADY_S else "moving"
+
+    def seen_from_elsewhere(self, gap: float) -> None:
+        """The same door measured again, with a better idea of where the robot is."""
+        self._widest = min(self._widest, gap)
 
 
 def _in_car(scan: np.ndarray, pose: Pose2D, margin: float) -> np.ndarray:
