@@ -158,8 +158,7 @@ def main() -> int:
             at = at - (0.0, 0.0, ground)
             io.publish_thermal(thermal_image(to_matrix(at, (*xyz, w)) @ kin.camera(rig.arm_q()), present[floor or 1], hot, noise))
         if not args.headless:  # follow the robot, steeply enough to see it behind walls and equipment
-            above = 3.1 if args.elevator and ground < 1 else 6.5  # floor 2 hides floor 1 from higher up
-            eye, target = [pose.x - 1.6, pose.y - 1.6, above + ground], [pose.x, pose.y, 0.4 + ground]
+            eye, target = [pose.x - 1.6, pose.y - 1.6, 6.5 + ground], [pose.x, pose.y, 0.4 + ground]
             ViewportManager.set_camera_view("/OmniverseKit_Persp", eye=eye, target=target)
         world.frame()
         pos, quat = rig.base_pose()
