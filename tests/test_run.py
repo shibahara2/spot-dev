@@ -1,13 +1,27 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 
 import pytest
 
-from stage1.run import REPO, Session, SessionError, check_boxes, discard_results, run_mode
+from stage1.run import (
+    ENDINGS,
+    REPO,
+    Session,
+    SessionError,
+    StartError,
+    check_boxes,
+    discard_results,
+    exit_cleanly_when_terminated,
+    held_signals,
+    run_mode,
+    start_simulator,
+    with_fresh_starts,
+)
 
 
 def alive(pid):
@@ -103,3 +117,87 @@ def test_a_box_waiting_for_a_point_the_route_never_leaves_is_refused():
     for trigger in ("transfromer_1", "elevator"):  # misspelt; and the last point, which is never left
         with pytest.raises(SystemExit):
             check_boxes([[*box, trigger]], ["home", "elevator"])
+
+
+def starting(failures, tried):
+    def run(start):
+        tried.append(start)
+        if start <= failures:
+            raise StartError("sim did not print 'sim: ready' within 120 s")
+        return 0
+
+    return run
+
+
+def test_a_simulator_that_does_not_start_is_started_afresh_three_times_in_all():
+    tried = []
+    assert with_fresh_starts(starting(2, tried)) == 0 and tried == [1, 2, 3]
+    tried.clear()
+    with pytest.raises(StartError):
+        with_fresh_starts(starting(9, tried))
+    assert tried == [1, 2, 3]
+
+
+def test_what_breaks_after_the_start_is_not_tried_again():
+    tried = []
+
+    def breaks(start):
+        tried.append(start)
+        raise SessionError("nav ended with exit code 1")
+
+    with pytest.raises(SessionError):
+        with_fresh_starts(breaks)
+    assert tried == [1]
+
+
+def test_only_a_failure_before_ready_is_a_failed_start(session_args, monkeypatch):
+    monkeypatch.setattr("stage1.run.START_TIMEOUT_S", 0.3)
+    with Session(**session_args) as s:
+        monkeypatch.setattr(s, "start", lambda role, argv: (s.logs / "sim.log").write_text("loading"))
+        with pytest.raises(StartError):
+            start_simulator(s)
+
+
+def test_closing_the_terminal_stops_everything_too(tmp_path):
+    code = f"""
+import sys; sys.path.insert(0, {str(REPO)!r})
+from pathlib import Path
+from stage1.run import Session, exit_cleanly_when_terminated
+exit_cleanly_when_terminated()
+with Session("t", 99, Path({str(tmp_path)!r})) as s:
+    print(s.start("a", ["sleep", "60"]).pid, flush=True)
+    s.wait("a", 60)
+"""
+    runner = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    pid = int(runner.stdout.readline())
+    runner.send_signal(signal.SIGHUP)
+    runner.wait(30)
+    assert not alive(pid)
+
+
+def test_ctrl_c_works_in_a_program_that_a_script_put_in_the_background(tmp_path):
+    """A shell makes such a program ignore SIGINT; only nohup's SIGHUP is meant to stay ignored."""
+    code = f"""
+import signal, sys; sys.path.insert(0, {str(REPO)!r})
+from stage1.run import exit_cleanly_when_terminated
+signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN)
+exit_cleanly_when_terminated()
+print(callable(signal.getsignal(signal.SIGINT)), signal.getsignal(signal.SIGHUP) == signal.SIG_IGN)
+"""
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout == "True True\n"
+
+
+def test_a_signal_that_comes_while_a_program_is_being_started_waits_until_it_is_known():
+    known = []
+    with pytest.raises(SystemExit):
+        old = {n: signal.getsignal(n) for n in ENDINGS}
+        try:
+            exit_cleanly_when_terminated()
+            with held_signals():
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(0.05)
+                known.append("child")
+        finally:
+            for number, handler in old.items():
+                signal.signal(number, handler)
+    assert known == ["child"]
