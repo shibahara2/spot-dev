@@ -1,6 +1,8 @@
 import io
+from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image, ImageDraw
 
 from spotdemo.dial import Dial, crop_dial, find_dial
@@ -45,3 +47,18 @@ def test_the_crop_shows_the_whole_dial():
 
 def test_a_dial_cut_by_the_edge_is_not_cropped():
     assert crop_dial(scene(350, 220), Dial(50, 240, 100)) is None
+
+
+@pytest.mark.parametrize("name", ["transformer_1_temp", "switchboard_current"])
+@pytest.mark.parametrize("near", [(320, 240), (260, 280)])
+def test_the_dial_is_centred_in_pictures_from_the_simulator(name, near):
+    """These two misled an earlier version by up to half a radius. The camera looked straight at the dial."""
+    rgb = np.asarray(Image.open(Path(__file__).parent / f"data/{name}.png").convert("RGB"))
+    dial = find_dial(rgb, near, radius_px=157)
+    assert np.hypot(dial.u - 319.5, dial.v - 239.5) < 0.05 * dial.radius_px  # 8 degrees aside, the 3 cm thick rim shows its side
+
+
+def test_a_dial_partly_covered_is_not_taken_for_a_whole_one():
+    picture = scene(320, 240).copy()
+    picture[:, 330:] = (120, 90, 60)
+    assert find_dial(picture, near=(320, 240), radius_px=100) is None

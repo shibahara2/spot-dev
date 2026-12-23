@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+DARK = 60  # of 255; the rim is black
+ROUND = 0.85  # seen from up to 30 degrees aside
 MARGIN = 1.1  # half the side of the crop, in dial radii
 
 
@@ -18,21 +20,20 @@ class Dial:
 
 
 def find_dial(rgb: np.ndarray, near: tuple[float, float], radius_px: float) -> Dial | None:
-    """The circle closest to near, of about the expected radius; None when there is none within two diameters."""
-    grey = cv2.medianBlur(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 5)
-    smallest, largest = round(radius_px * 0.6), round(radius_px * 1.5)
-    found = cv2.HoughCircles(grey, cv2.HOUGH_GRADIENT, dp=1.5, minDist=radius_px / 4, param1=150, param2=60,
-                             minRadius=smallest, maxRadius=largest)  # fmt: skip
-    if found is None:
-        return None
-    circles = [Dial(*map(float, c[:3])) for c in found.reshape(-1, found.shape[-1])]
-    close = [c for c in circles if np.hypot(c.u - near[0], c.v - near[1]) <= 4 * radius_px]
-    if not close:
-        return None
-    best = min(close, key=lambda c: np.hypot(c.u - near[0], c.v - near[1]))
-    # The rim has two edges and the numbers form circles too: of those around one centre take the outermost.
-    same = [c for c in close if np.hypot(c.u - best.u, c.v - best.v) < 0.15 * best.radius_px]
-    return max(same, key=lambda c: c.radius_px)
+    """The round black rim closest to near, of about the expected radius; None if none is within two diameters."""
+    dark = (rgb.max(axis=-1) < DARK).astype(np.uint8)
+    outlines, _ = cv2.findContours(dark, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    found = []
+    for outline in outlines:
+        if len(outline) < 2 * radius_px:  # a circle of 0.6 of the radius has more
+            continue
+        (u, v), axes, _ = cv2.fitEllipse(outline)
+        radius = max(axes) / 2
+        area = cv2.contourArea(cv2.convexHull(outline))
+        whole = min(axes) >= ROUND * max(axes) and area >= ROUND * np.pi * axes[0] * axes[1] / 4
+        if whole and 0.6 <= radius / radius_px <= 1.5 and np.hypot(u - near[0], v - near[1]) <= 4 * radius_px:
+            found.append(Dial(u, v, radius))
+    return min(found, key=lambda d: np.hypot(d.u - near[0], d.v - near[1]), default=None)
 
 
 def crop_dial(rgb: np.ndarray, dial: Dial, size: int = 512) -> bytes | None:
