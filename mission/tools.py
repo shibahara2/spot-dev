@@ -49,6 +49,7 @@ def _tool(name: str, description: str, **choices) -> dict:
     return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
 
 
+MAX_FAILED_RIDES = 3  # each may take five minutes
 BUTTONS = {"hall_call": "hall", "car_1F": "car_1", "car_2F": "car_2"}
 
 
@@ -87,6 +88,7 @@ class Toolbox:
         """lift is a mission.lift.Lift, needed for more than one floor."""
         self.robot, self._client, self._log = robot, client, log
         self.floors, self.lift, self.schema = floors, lift, schema(floors)
+        self._failed_rides = dict.fromkeys(floors, 0)  # in a row, by the floor asked for
         self._press = press or (lambda button: press_button(robot, button))
         self.records: list[Record] = []
         self.findings: str | None = None
@@ -152,12 +154,17 @@ class Toolbox:
 
     def _change_floor(self, floor: str) -> dict:
         number, rides = int(floor[0]), len(self.lift.rides)
+        if self._failed_rides[number] >= MAX_FAILED_RIDES:
+            hint = f"{floor}へは続けて失敗したので、もう試しません。行ける階の点検が残っていれば終えて、reportで報告してください"
+            return {"ok": False, "reason": "gave_up", "hint": hint}
         reason = self.lift.change_floor(number)
         for ride in self.lift.rides[rides:]:
             self._log({"event": "ride"} | ride)
         if reason:
+            self._failed_rides[number] += 1
             self._give_up(lambda x: x.floor == number, reason)
             return {"ok": False, "reason": reason}
+        self._failed_rides[number] = 0
         return {"ok": True, "floor": floor}
 
     def _press_button(self, button: str) -> dict:

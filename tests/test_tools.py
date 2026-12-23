@@ -266,3 +266,22 @@ def test_a_robot_that_lost_its_floor_does_not_walk():
 
 def test_floors_may_be_named_in_the_findings():
     assert report(two(), "1階と2Fを点検し、開閉装置1も正常でした")["ok"]
+
+
+def test_after_three_failed_rides_in_a_row_it_is_told_to_stop_trying():
+    robot = FakeRobot()
+    tools = two(robot, lift=FakeLift(robot, fails=["car_blocked"] * 3))
+    for _ in range(3):
+        assert tools.call("change_floor", '{"floor": "2F"}')["reason"] == "car_blocked"
+    result = tools.call("change_floor", '{"floor": "2F"}')
+    assert (result["ok"], result["reason"]) == (False, "gave_up") and "report" in result["hint"]
+    assert tools.lift.asked == [2, 2, 2]
+
+
+def test_a_ride_that_works_clears_the_count_and_the_way_home_has_its_own():
+    robot = FakeRobot()
+    tools = two(robot, lift=FakeLift(robot, fails=["door_missed"] * 2 + [None] + ["door_missed"] * 2))
+    for _ in range(3):
+        last = tools.call("change_floor", '{"floor": "2F"}')
+    assert last["ok"]
+    assert [tools.call("return_home", "{}")["ok"] for _ in range(3)] == [False, False, True]
