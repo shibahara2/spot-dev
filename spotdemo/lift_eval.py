@@ -53,6 +53,7 @@ def _ride(truth: dict, claim: dict) -> dict:
         "real_floor": int(truth["floor"][i]),
         "hall_pushes": _pushes(truth, f"hall_{claim['from']}", claim),
         "car_pushes": _pushes(truth, f"car_{claim['to']}", claim),
+        "max_force_n": float(truth["force"][during].max()),
         "slid_m": float(np.hypot(x - x[0], y - y[0]).max()) if len(x) else None,
         "told_to_walk": bool(np.any(truth["wanted"][riding])),
         "place_error_m": float(np.hypot(truth["x"][i] - claim["x"], truth["y"][i] - claim["y"])) if claim["reason"] is None else None,

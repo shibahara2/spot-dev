@@ -110,7 +110,7 @@ def _add_arm_shapes(stage, prim_path: str) -> None:
 
 
 class SpotRig:
-    def __init__(self, prim_path: str = "/World/Spot", with_arm: bool = True, position=None) -> None:
+    def __init__(self, prim_path: str = "/World/Spot", with_arm: bool = True, position=None, yaw: float = 0.0) -> None:
         self.with_arm = with_arm
         self._prim_path = prim_path
         if with_arm:
@@ -119,7 +119,8 @@ class SpotRig:
         else:
             spec = get_spot_spec()
         self._spec = spec
-        self._runner = RobotPolicyRunner(spec, prim_path=prim_path, position=position)
+        turned = [float(np.cos(yaw / 2)), 0.0, 0.0, float(np.sin(yaw / 2))] if yaw else None  # wxyz
+        self._runner = RobotPolicyRunner(spec, prim_path=prim_path, position=position, orientation=turned)
         self._command = np.zeros(3)
         self._wanted_command = np.zeros(3)
         self._sway = 0.0

@@ -35,7 +35,7 @@ def good_ride():
     a = np.array(rows)
     truth = {"t": a[:, 0], "x": a[:, 1], "y": a[:, 2], "yaw": a[:, 3], "height": a[:, 4], "tilt": a[:, 5],
              "floor": a[:, 6].astype(int), "z": a[:, 7], "car_z": a[:, 8], "car_vz": a[:, 9], "doors": a[:, 10:12],
-             "wanted": np.zeros((len(a), 3)), "boxes": np.zeros((0, 7)),
+             "wanted": np.zeros((len(a), 3)), "force": np.zeros(len(a)), "boxes": np.zeros((0, 7)),
              "pressed_t": np.array([t for t, _ in pressed]), "pressed": np.array([n for _, n in pressed])}  # fmt: skip
     claim = {"from": 1, "to": 2, "reason": None, "begun": 0.5, "t": float(a[-1, 0]), "x": 14.65, "y": 5.05, "yaw": 0.0}
     return truth, [claim]

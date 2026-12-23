@@ -8,7 +8,9 @@ from spotdemo.gaze import view
 from spotdemo.panel import BUTTON_RADIUS_M, PANELS, Panel, is_lit, locate
 from spotdemo.press import PressController
 
-LOOK_FROM_M = 0.40
+# Distance from the panel and height of the camera. From above: the arm cannot fold up far enough to look level at a
+# near button. The search for the angles sometimes gets stuck, never for all four (750 places tried).
+LOOK_FROM = ((0.40, 0.65), (0.45, 0.65), (0.40, 0.60), (0.35, 0.65))
 SAME_PLACE_M = 0.30  # a panel further than this from the registered place is something else
 TRIES = 3
 ELBOW_UP = np.array([0.0, -1.6, 1.8, 0.0, -0.2, 0.0])  # where the search for the angles below begins
@@ -38,7 +40,9 @@ def _place(frame: Frame, camera: np.ndarray, at: tuple[float, float]) -> np.ndar
 def _look(robot: SpotRobot, button: str, expected: np.ndarray, normal: np.ndarray) -> tuple[np.ndarray, bool] | str:
     """The button's front in the base frame and whether it is lit, or why not."""
     panel = panel_of(button)
-    if not robot.bring(*view(expected, normal, LOOK_FROM_M)):
+    places = [np.r_[view(expected, normal, away)[0][:2], height] for away, height in LOOK_FROM]
+    position = next((at for at in places if robot.kin.look(at, expected - at) is not None), None)
+    if position is None or not robot.bring(position, expected - position):
         return "fell" if robot.hand.fallen else "arm_failed"
     frame = robot.hand.frame()
     if frame is None:

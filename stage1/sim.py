@@ -37,6 +37,7 @@ parser.add_argument("--meter-sweep", type=int, default=None, metavar="SEED",
 parser.add_argument("--hot", action="append", default=[], metavar="EQUIPMENT=CELSIUS", help="an overheated spot")
 parser.add_argument("--elevator", action="store_true", help="floor 2 and the elevator, too")
 parser.add_argument("--start-floor", type=int, default=1, choices=[1, 2])
+parser.add_argument("--start-at", type=float, nargs=3, metavar=("X", "Y", "DEG"), help="instead of the usual place")
 parser.add_argument("--car-at", type=int, default=1, choices=[1, 2], help="the floor where the car waits")
 parser.add_argument("--dwell", type=float, default=30.0, help="seconds that the elevator's door stays open")
 parser.add_argument("--dead-button", action="append", default=[], metavar="NAME", help="a button that does nothing")
@@ -47,7 +48,7 @@ app = SimulationApp({"headless": args.headless})
 import numpy as np
 
 from spotdemo.arm_kin import ArmKinematics
-from spotdemo.building import FLOOR1, FLOORS, Box, clearance
+from spotdemo.building import FLOOR1, FLOORS, Box, Pose2D, clearance
 from spotdemo.elevator import Elevator
 from spotdemo.meters import meters_on, sweep
 from spotdemo.pose import flat, to_matrix, to_rpy
@@ -88,7 +89,9 @@ def main() -> int:
     values = iter(()) if args.meter_sweep is None else sweep(meters, args.meter_sweep)
     begin = FLOORS[args.start_floor]
     home = begin.points["home" if args.start_floor == 1 else "elevator"]
-    rig = SpotRig(position=[home.x, home.y, 0.8 + begin.z])
+    if args.start_at:
+        home = Pose2D(*args.start_at[:2], np.radians(args.start_at[2]))
+    rig = SpotRig(position=[home.x, home.y, 0.8 + begin.z], yaw=home.yaw)
     world.add_rig(rig)
     if lift:
         force = HandForce(rig.wrist_link_path)
@@ -161,7 +164,7 @@ def main() -> int:
         pos, quat = rig.base_pose()
         rpy = to_rpy(quat)
         shown.append(list(dials.values().values()))
-        rode.append((floor, pos[2], *((lift.logic.z, lift.logic.vz, *lift.logic.opening.values()) if lift else ())))
+        rode.append((floor, pos[2], io.force, *((lift.logic.z, lift.logic.vz, *lift.logic.opening.values()) if lift else ())))
         log.append((io.now(), pos[0], pos[1], rpy[2], pos[2] - ground, np.abs(rpy[:2]).max(), *io.drive.wanted, *rig.command()))
     factor = (io.now() - begun) / (time.monotonic() - wall)
     t, x, y, yaw, height, tilt, *commands = np.array(log).T
@@ -169,7 +172,7 @@ def main() -> int:
     stood = np.array(rode, dtype=float)
     ride = {"floor": stood[:, 0].astype(int), "z": stood[:, 1]}
     if lift:
-        ride |= {"car_z": stood[:, 2], "car_vz": stood[:, 3], "doors": stood[:, 4:]}
+        ride |= {"car_z": stood[:, 3], "car_vz": stood[:, 4], "doors": stood[:, 5:], "force": stood[:, 2]}
         ride |= {"pressed_t": np.array([t for t, _ in lift.pressed]), "pressed": np.array([n for _, n in lift.pressed], dtype=str)}
     np.savez(f"results/{args.name}_truth.npz", t=t, x=x, y=y, yaw=yaw, height=height, tilt=tilt,
              wanted=np.array(commands[:3]).T, sent=np.array(commands[3:]).T, command_times=np.array(io.command_times),

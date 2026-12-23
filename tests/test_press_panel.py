@@ -187,3 +187,15 @@ def test_joint_angles_that_stop_coming_end_the_push():
     r.hand.follow = lambda q: None  # and the time stands still
     assert press_button(r, "hall_1") == "arm_failed"
     assert stowed(r)
+
+
+@pytest.mark.parametrize("button", ["hall_1", "car_1", "car_2"])
+def test_the_button_is_reached_wherever_the_robot_stops(button):
+    """27 places: up to 17 cm off in both directions and 13 degrees, as for the meters."""
+    place, panel = (CALL, "hall_1") if button == "hall_1" else (IN_CAR, "car")
+    for dx in (-0.17, 0.0, 0.17):
+        for dy in (-0.17, 0.0, 0.17):
+            for degrees in (-13, 0, 13):
+                r = robot(type(place)(place.x + dx, place.y + dy, np.radians(degrees)), panel=panel)
+                assert press_button(r, button) is None, (dx, dy, degrees)
+                assert r.hand.deepest < 0.012

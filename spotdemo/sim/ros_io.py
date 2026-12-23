@@ -39,6 +39,7 @@ class RosIO:
     def __init__(self, rig, seed: int, force=None) -> None:
         """force, when given, has read(): the newtons at the hand."""
         self._rig, self._force = rig, force
+        self.force = 0.0  # newtons at the hand, exact
         self.drive = Drive(rig, seed)
         self.arm = ArmGuard()
         self._rng = np.random.default_rng(seed + 1000)
@@ -127,7 +128,8 @@ class RosIO:
         joints.header.stamp = stamp
         self._joints.publish(joints)
         if self._push:
-            self._push.publish(Float32(data=max(0.0, self._force.read() + float(self._rng.normal(0, FORCE_NOISE)))))
+            self.force = self._force.read()
+            self._push.publish(Float32(data=max(0.0, self.force + float(self._rng.normal(0, FORCE_NOISE)))))
         if self.drive.fallen != self._told:
             self._told = self.drive.fallen
             self._fallen.publish(Bool(data=self._told))
