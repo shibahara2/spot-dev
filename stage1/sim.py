@@ -41,6 +41,7 @@ parser.add_argument("--start-at", type=float, nargs=3, metavar=("X", "Y", "DEG")
 parser.add_argument("--car-at", type=int, default=1, choices=[1, 2], help="the floor where the car waits")
 parser.add_argument("--dwell", type=float, default=30.0, help="seconds that the elevator's door stays open")
 parser.add_argument("--dead-button", action="append", default=[], metavar="NAME", help="a button that does nothing")
+parser.add_argument("--view", action="store_true", help="publish pictures for the audience, too")
 parser.add_argument("--in-car-box", action="store_true", help="something stands in the car")
 args = parser.parse_args()
 app = SimulationApp({"headless": args.headless})
@@ -49,7 +50,7 @@ import numpy as np
 
 from spotdemo.arm_kin import ArmKinematics
 from spotdemo.building import FLOOR1, FLOORS, Box, Pose2D, clearance
-from spotdemo.elevator import Elevator
+from spotdemo.elevator import CAR_X, Elevator
 from spotdemo.meters import meters_on, sweep
 from spotdemo.pose import flat, to_matrix, to_rpy
 from spotdemo.sim.building import add_box, build
@@ -57,13 +58,17 @@ from spotdemo.sim.elevator import HandForce, SimElevator, build_floors
 from spotdemo.sim.meters import Dials
 from spotdemo.sim.rig import SpotRig
 from spotdemo.sim.sensors import PhotoCamera, attach_sensors
+from spotdemo.sim.shot import Observer
 from spotdemo.sim.world import FRAME_DT, World
 from spotdemo.thermal import equipment_on, thermal_image
+from spotdemo.viewpoint import viewpoint
 from stage1.drive_map import Operator
 
 MIN_BOX_DISTANCE_M = 1.0
 SETTLE_S = 1.0
 THERMAL_EVERY = 25  # frames, twice a second
+VIEW_EVERY = 5  # frames, ten a second
+VIEW_SIZE = (1280, 720)
 PUSH_N = 6000.0  # half a metre above the body, for one physics step (2 ms) per frame during 0.4 s
 
 
@@ -99,6 +104,7 @@ def main() -> int:
     photos = PhotoCamera(rig) if args.camera else None
     from spotdemo.sim.ros_io import RosIO  # needs the ROS bridge that attach_sensors enables
 
+    watcher = Observer(size=VIEW_SIZE) if args.view else None
     world.play()
     for _ in range(round(SETTLE_S / FRAME_DT)):
         world.frame()
@@ -118,7 +124,7 @@ def main() -> int:
 
     kin = ArmKinematics.from_json(Path(__file__).resolve().parents[1] / "spotdemo/arm_chain.json")
     noise, present = np.random.default_rng(args.seed + 2000), {n: list(FLOORS[n].boxes) for n in floors}
-    ground, floor = begin.z, begin.number
+    ground, floor, side = begin.z, begin.number, None
 
     change_meters()
     rode: list[tuple] = []
@@ -158,9 +164,16 @@ def main() -> int:
             at, (w, *xyz) = rig.base_pose()
             at = at - (0.0, 0.0, ground)
             io.publish_thermal(thermal_image(to_matrix(at, (*xyz, w)) @ kin.camera(rig.arm_q()), present[floor or 1], hot, noise))
-        if not args.headless:  # follow the robot, steeply enough to see it behind walls and equipment
-            eye, target = [pose.x - 1.6, pose.y - 1.6, 6.5 + ground], [pose.x, pose.y, 0.4 + ground]
-            ViewportManager.set_camera_view("/OmniverseKit_Persp", eye=eye, target=target)
+        if watcher or not args.headless:
+            in_car = lift is not None and pose.x > CAR_X[0]
+            *places, side = viewpoint(pose, present[floor or 1], arm_out, in_car, side)
+            eye, target = ([x, y, z + ground] for x, y, z in places)
+            if not args.headless:
+                ViewportManager.set_camera_view("/OmniverseKit_Persp", eye=eye, target=target)
+            if watcher:
+                if len(log) % VIEW_EVERY == 0 and (picture := watcher.jpeg()):
+                    io.publish_view(picture)
+                watcher.look(eye, target)
         if photos and io.photo_wanted():
             photos.take()
         world.frame()

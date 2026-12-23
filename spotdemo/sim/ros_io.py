@@ -63,6 +63,7 @@ class RosIO:
         self._photo = self._node.create_publisher(CompressedImage, "hand/photo", 1)
         self._node.create_subscription(Empty, "hand/photo/request", self._on_photo_request, 1)
         self._photo_wanted = False
+        self._view = self._node.create_publisher(CompressedImage, "demo/view", 1)
         self._told: bool | None = None
         fixed = _transform(self._stamp(), "base_link", "lidar", LIDAR_POSITION, (0, 0, 0, 1))
         self._tf_static.publish(TFMessage(transforms=[fixed]))
@@ -95,6 +96,12 @@ class RosIO:
         message = CompressedImage(format="jpeg", data=jpeg)
         message.header.stamp, message.header.frame_id = self._stamp(), "hand_camera"
         self._photo.publish(message)
+
+    def publish_view(self, jpeg: bytes) -> None:
+        """What the audience sees; no use to the robot."""
+        message = CompressedImage(format="jpeg", data=jpeg)
+        message.header.stamp = self._stamp()
+        self._view.publish(message)
 
     def events(self) -> list[str]:
         """Events from the patrol since the last call, such as "leaving:transformer_1"."""

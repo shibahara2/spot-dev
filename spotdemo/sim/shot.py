@@ -1,5 +1,6 @@
-"""An outside camera that saves PNG pictures. Import only after SimulationApp has started."""
+"""An outside camera that takes pictures. Import only after SimulationApp has started."""
 
+import io
 from pathlib import Path
 
 import isaacsim.core.experimental.utils.app as app_utils
@@ -25,12 +26,23 @@ class Observer:
         view = Gf.Matrix4d().SetLookAt(Gf.Vec3d(*map(float, eye)), Gf.Vec3d(*map(float, target)), Gf.Vec3d(0, 0, 1))
         self._pose.Set(view.GetInverse())
 
+    def _latest(self) -> np.ndarray | None:
+        data = np.asarray(self._rgb.get_data())
+        return data[..., :3].astype(np.uint8) if data.size else None
+
+    def jpeg(self, quality: int = 80) -> bytes | None:
+        """The latest rendered frame; None when there is none yet."""
+        rgb, out = self._latest(), io.BytesIO()
+        if rgb is None:
+            return None
+        Image.fromarray(rgb).save(out, "JPEG", quality=quality)
+        return out.getvalue()
+
     def save(self, path) -> float:
         """Save the latest rendered frame and return its mean brightness (0-255); 0 when there is no frame."""
-        data = np.asarray(self._rgb.get_data())
-        if data.size == 0:
+        rgb = self._latest()
+        if rgb is None:
             return 0.0
-        rgb = data[..., :3].astype(np.uint8)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(rgb).save(path)
         return float(rgb.mean())
