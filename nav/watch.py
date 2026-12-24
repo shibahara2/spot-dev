@@ -33,6 +33,19 @@ class Watch:
         return "timeout" if now > self._end else None
 
 
+APPROACH_M = 0.5
+SHORT_M = 1.5  # from the elevator's button to its door it is 1.1 m, and the door does not wait for two turns
+
+
+def controller(distance_m: float, before: str | None = None) -> str:
+    """Which of Nav2's controllers steers; before is the one that did so far on this way.
+
+    FollowPath turns towards the path first. Approach sidesteps: at the end of a way, and on all of a short one.
+    """
+    near = SHORT_M if before is None else APPROACH_M
+    return "Approach" if before == "Approach" or distance_m < near else "FollowPath"
+
+
 GOOD_M = 0.13  # beyond Nav2's own 0.10, or it would stop again at once; one approach ends about 0.08 away
 REQUIRED_M = 0.20  # requirement R3
 MAX_ATTEMPTS = 4

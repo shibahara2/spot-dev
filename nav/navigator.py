@@ -22,14 +22,14 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from nav.watch import GoResult, Watch, after_stop
+from nav.watch import GoResult, Watch, after_stop, controller
 from spotdemo.building import FLOORS, Pose2D
 from spotdemo.pose import to_map, to_matrix, to_quat, to_rpy
 
@@ -55,6 +55,7 @@ class Navigator:
         self._fallen, self._spread, self._still_since = False, 0.0, None
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._initial = self._nav.create_publisher(PoseWithCovarianceStamped, "initialpose", 1)
+        self._selector = self._nav.create_publisher(String, "controller_selector", latched)
         self._client = ActionClient(self._nav, NavigateToPose, "navigate_to_pose")
         self._tf = Buffer()
         self._listener = TransformListener(self._tf, self._nav)
@@ -216,12 +217,29 @@ class Navigator:
             return math.inf
         return math.hypot(at.x - goal.x, at.y - goal.y)
 
-    def body_in_building(self) -> np.ndarray | None:
-        """4x4 pose of the body by the robot's own estimate, in building coordinates."""
+    def _hear_transforms(self) -> None:
+        """Those of the time in which nobody listened come first."""
         self.catch_up()
-        end = self.now() + 0.5  # the transforms of the time in which nobody listened come first
+        end = self.now() + 0.5
         while self.now() < end:
             rclpy.spin_once(self._nav, timeout_sec=0.05)
+
+    def _choose_controller(self, goal: Pose2D) -> str:
+        """For a new way. After a push at a button the place is unknown or old at first, and would look far away."""
+        before = self._distance_to(goal)
+        for _ in range(4):
+            self._hear_transforms()
+            distance = self._distance_to(goal)
+            if math.isfinite(distance):
+                break
+        steering = controller(distance)
+        print(f"navigator: {steering}, {distance:.2f} m to go ({before:.2f} m before listening)", flush=True)
+        self._selector.publish(String(data=steering))
+        return steering
+
+    def body_in_building(self) -> np.ndarray | None:
+        """4x4 pose of the body by the robot's own estimate, in building coordinates."""
+        self._hear_transforms()
         try:
             found = self._tf.lookup_transform("map", "base_link", Time()).transform
         except TransformException:
@@ -279,6 +297,7 @@ class Navigator:
         """
         if not self._client.wait_for_server(timeout_sec=ANSWER_S):
             return "navigation_down"
+        steering = self._choose_controller(goal)
         handle = self._answer(self._client.send_goal_async(NavigateToPose.Goal(pose=self._stamped(goal))))
         if handle is None:
             return "navigation_down"
@@ -287,6 +306,9 @@ class Navigator:
         outcome = handle.get_result_async()
         while not outcome.done():
             rclpy.spin_until_future_complete(self._nav, outcome, timeout_sec=0.1)
+            if controller(self._distance_to(goal), steering) != steering:
+                steering = "Approach"
+                self._selector.publish(String(data=steering))
             reason = watch.problem(self.now(), self._fallen, self._spread)
             if reason is None and not outcome.done() and not self._client.server_is_ready():
                 reason = "navigation_down"

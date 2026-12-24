@@ -1,5 +1,6 @@
 """go_to itself, with the ROS libraries replaced: they exist only in the container."""
 
+import math
 import sys
 import types
 from unittest.mock import MagicMock
@@ -54,6 +55,13 @@ def test_standing_at_the_goal_is_an_arrival(robot):
     robot._walk_to = lambda goal, watch: None
     robot.wait_until_still = lambda: True
     assert robot.go_to("home").ok
+
+
+def test_a_short_way_is_known_as_short_although_nobody_listened_before(robot):
+    distances = iter([math.inf, math.inf, 1.1])
+    robot._distance_to = lambda goal: next(distances)
+    assert robot._choose_controller(None) == "Approach"
+    assert robot._selector.publish.call_count == 1
 
 
 def test_navigation_that_is_gone_is_reported_not_waited_for(robot):
